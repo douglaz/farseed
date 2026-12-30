@@ -764,7 +764,11 @@ impl<S: Storage> Store<S> {
             return Ok(extension.view(None));
         }
         let answer = if reply.status == 200 {
-            let purchase = self.extension_purchase(origin, &extension.approval.machine)?;
+            let balance = (extension.origin.clone(), extension.enrollment.clone());
+            let purchase = self
+                .purchases_for_balance(balance)
+                .find(|purchase| extension.matches(purchase))
+                .ok_or(REFUSED)?;
             provisiond::read_reply(&reply.body).and_then(|wire| {
                 let valid_time = |value: &Value| {
                     value
@@ -773,18 +777,15 @@ impl<S: Storage> Store<S> {
                 };
                 let runway = wire.get("runway_until")?;
                 let grace = wire.get("grace")?;
-                if (!runway.is_null() && !valid_time(runway))
-                    || (!grace.is_null() && !valid_time(&grace["ends_at"]))
-                {
+                if !grace.is_null() || (!runway.is_null() && !valid_time(runway)) {
                     return None;
                 }
                 let view = provisiond::machine_view(&wire, &extension.approval.vendor_id, false)?;
-                (extension.matches(&purchase)
-                    && purchase.same_machine(&view)
-                    && safe_view(self, &view))
-                .then(|| ExtensionAnswer::Accepted {
-                    machine_id: extension.approval.vendor_id.clone(),
-                    read: ExtensionRead::from_machine(&view, reply.received_at_ms),
+                (purchase.same_machine(&view) && safe_view(self, &view)).then(|| {
+                    ExtensionAnswer::Accepted {
+                        machine_id: extension.approval.vendor_id.clone(),
+                        read: ExtensionRead::from_machine(&view, reply.received_at_ms),
+                    }
                 })
             })
         } else {

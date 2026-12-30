@@ -1027,22 +1027,13 @@ impl<S: Storage> Store<S> {
         };
         let reply = transport.exchange(&origin, "/v1/recovery/revoke", Some("{}"), Some(recovery.text()), Some(&mint.key)).await
             .ok_or("Credential replacement answer unavailable. Supply the same recovery credential to check this replacement.")?;
-        if reply.status == 409
-            && provisiond::read_reply(&reply.body).is_some_and(|value| {
-                value["error"]["kind"] == "conflict"
-                    && value["error"]["details"]["reason"] == "credential_already_replaced"
-            })
-        {
+        let refusal = provisiond::recovery_refusal(&reply);
+        if refusal == Some(provisiond::RecoveryRefusal::AlreadyReplaced) {
             mint.already_replaced = true;
             self.save_mint(mint).await?;
             return Err("This replacement already happened. Supply the recovery credential again to issue a new credential.".into());
         }
-        if reply.status == 401
-            && provisiond::read_reply(&reply.body).is_some_and(|value| {
-                value["error"]["kind"] == "authentication"
-                    && value["error"]["details"]["reason"] == "token"
-            })
-        {
+        if refusal == Some(provisiond::RecoveryRefusal::Token) {
             mint.rejected = true;
             self.save_mint(mint).await?;
             if first_send

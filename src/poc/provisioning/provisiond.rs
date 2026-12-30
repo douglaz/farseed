@@ -78,6 +78,56 @@ struct Details<'a> {
     required_sats: Option<u64>,
 }
 
+#[derive(PartialEq, Eq)]
+pub(crate) enum RecoveryRefusal {
+    Token,
+    AlreadyReplaced,
+}
+
+pub(crate) fn recovery_refusal(reply: &WireReply) -> Option<RecoveryRefusal> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Envelope {
+        error: RecoveryError,
+        #[serde(rename = "correlation_id")]
+        _correlation_id: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct RecoveryError {
+        kind: String,
+        #[serde(rename = "message")]
+        _message: String,
+        retryable: bool,
+        details: RecoveryDetails,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct RecoveryDetails {
+        reason: String,
+    }
+
+    if !matches!(reply.status, 401 | 409) {
+        return None;
+    }
+    let value = read_reply(&reply.body)?;
+    let error = serde_json::from_value::<Envelope>(value).ok()?.error;
+    match (
+        reply.status,
+        error.kind.as_str(),
+        error.details.reason.as_str(),
+        error.retryable,
+    ) {
+        (401, "authentication", "token", false) => Some(RecoveryRefusal::Token),
+        (409, "conflict", "credential_already_replaced", false) => {
+            Some(RecoveryRefusal::AlreadyReplaced)
+        }
+        _ => None,
+    }
+}
+
 fn bounded(amount: u64) -> bool {
     amount <= SAFE_INTEGER
 }

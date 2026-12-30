@@ -591,8 +591,16 @@ fn provisiond_credential_mint_repeats_after_reload_and_waits_for_a_new_press() {
         json!({"error":{"kind":"conflict","details":{"reason":"credential_already_replaced"}}}),
     );
     assert!(restore(&mut store, &mut api).is_err());
-    assert_eq!(api.requests.len(), 2);
+    assert!(!store.provisiond_mints[ORIGIN].already_replaced);
+    api.reply(
+        409,
+        json!({"error":{"kind":"conflict","message":"already replaced",
+        "retryable":false,"details":{"reason":"credential_already_replaced"}}}),
+    );
+    assert!(restore(&mut store, &mut api).is_err());
+    assert_eq!(api.requests.len(), 3);
     assert_eq!(api.requests[0], api.requests[1]);
+    assert_eq!(api.requests[1], api.requests[2]);
 
     let mut store = reopen(&store);
     assert!(store.spending_account(ORIGIN).is_err());
@@ -601,7 +609,7 @@ fn provisiond_credential_mint_repeats_after_reload_and_waits_for_a_new_press() {
         json!({"spending_token":format!("pvd_s_{}", "c".repeat(64)),"credential_generation":1}),
     );
     restore(&mut store, &mut api).unwrap();
-    assert_ne!(api.requests[1].2, api.requests[2].2);
+    assert_ne!(api.requests[2].2, api.requests[3].2);
     assert!(reopen(&store).spending_account(ORIGIN).is_ok());
 }
 
@@ -1311,7 +1319,8 @@ fn provisiond_rejected_restore_allows_explicit_reenrolment_of_a_closed_balance()
     let mut api = Script::default();
     api.reply(
         401,
-        json!({"error":{"kind":"authentication","details":{"reason":"token"}}}),
+        json!({"error":{"kind":"authentication","message":"invalid recovery credential",
+            "retryable":false,"details":{"reason":"token"}}}),
     );
     let view =
         block_on(store.provisiond_restore(&mut api, ORIGIN, &format!("pvd_r_{}", "b".repeat(64))))
@@ -1357,9 +1366,12 @@ fn provisiond_rejected_restore_allows_explicit_reenrolment_of_a_closed_balance()
 fn provisiond_mint_requires_a_definitive_refusal() {
     let recovery = format!("pvd_r_{}", "b".repeat(64));
     let other = format!("pvd_r_{}", "c".repeat(64));
-    let authentication = json!({"error":{"kind":"authentication","details":{"reason":"token"}}});
+    let authentication = json!({"error":{"kind":"authentication","message":"invalid recovery credential",
+        "retryable":false,"details":{"reason":"token"}}});
+    let incomplete = json!({"error":{"kind":"authentication","details":{"reason":"token"}}});
     for (status, answer) in [
         (401, json!({})),
+        (401, incomplete),
         (503, authentication.clone()),
         (401, authentication.clone()),
     ] {
@@ -1907,6 +1919,14 @@ fn provisiond_extension_late_answer_leaves_the_next_call_open() {
     let wrong = api.replies.pop_front().unwrap().unwrap();
     assert_eq!(
         block_on(store.provisiond_extension_answer(ORIGIN, &b, wrong)).unwrap()["phase"],
+        "extension_open"
+    );
+    let mut still_in_grace = runway_view("2027-01-01T00:25:00Z");
+    still_in_grace["grace"] = json!({"ends_at":"2027-01-01T00:30:00Z"});
+    api.reply(200, still_in_grace);
+    let malformed = api.replies.pop_front().unwrap().unwrap();
+    assert_eq!(
+        block_on(store.provisiond_extension_answer(ORIGIN, &b, malformed)).unwrap()["phase"],
         "extension_open"
     );
     api.reply(200, runway_view("2027-01-01T00:25:00Z"));
