@@ -15,7 +15,8 @@
 //! one.
 
 use crate::credential::{
-    AttestRecipientKey, AttestSenderKey, PostHarnessCredential, RelayKey, SshClientKey,
+    AttestAuthorityKey, AttestRecipientKey, AttestSenderKey, PostHarnessCredential, RelayKey,
+    SshClientKey,
 };
 use hmac::{Hmac, KeyInit, Mac};
 use k256::elliptic_curve::PrimeField;
@@ -54,6 +55,8 @@ pub enum Role {
     Relay = 3,
     /// Role 4, a declared handoff's post-harness credential (row 17).
     PostHarness = 4,
+    /// Role 6, a machine's attest certificate authority (row 25).
+    AttestAuthority = 6,
 }
 
 impl TryFrom<u32> for Role {
@@ -67,10 +70,7 @@ impl TryFrom<u32> for Role {
             tau_web_lean::allocation::Credential::AttestRecipient => Role::AttestRecipient,
             tau_web_lean::allocation::Credential::Relay => Role::Relay,
             tau_web_lean::allocation::Credential::PostHarness => Role::PostHarness,
-            // Role 6 has a row, but no harness route derives it.
-            tau_web_lean::allocation::Credential::AttestAuthority => {
-                return Err(DeriveError::UnknownRole(role));
-            }
+            tau_web_lean::allocation::Credential::AttestAuthority => Role::AttestAuthority,
         })
     }
 }
@@ -80,7 +80,7 @@ impl TryFrom<u32> for Role {
 pub enum DeriveError {
     /// A derivation version other than [`VERSION`]: "Unknown versions are refused" (`STA-22a`).
     UnknownVersion(u32),
-    /// A role number outside 0–4.
+    /// A role number outside 0–4 and 6.
     UnknownRole(u32),
     /// An index above [`MAX_INDEX`].
     IndexOutOfRange(u32),
@@ -235,6 +235,16 @@ impl Seed {
     ) -> Result<AttestRecipientKey, DeriveError> {
         self.child(version, Role::AttestRecipient, machine)
             .map(AttestRecipientKey)
+    }
+
+    /// Role 6 at `machine`: the attest certificate authority.
+    pub fn attest_authority_key(
+        &self,
+        version: u32,
+        machine: u32,
+    ) -> Result<AttestAuthorityKey, DeriveError> {
+        self.child(version, Role::AttestAuthority, machine)
+            .map(AttestAuthorityKey)
     }
 
     /// Role 3 at `pass`: the relay key.
@@ -419,6 +429,10 @@ mod tests {
                 let key = seed.attest_recipient_key(version, index)?;
                 (key.0, key.public_key())
             }
+            Role::AttestAuthority => {
+                let key = seed.attest_authority_key(version, index)?;
+                (key.0, key.public_key())
+            }
             Role::Relay => {
                 let key = seed.relay_key(version, index)?;
                 (key.0, key.public_key())
@@ -475,16 +489,7 @@ mod tests {
                 "secp256k1-xonly"
             };
             assert_eq!(vector["public_encoding"], encoding, "role {role}");
-            let (secret, public) = if role == 6 {
-                // The certificate-attest path is outside the harness's supported credential routes.
-                let secret = seed.derive_child(VERSION, role, index).unwrap();
-                let public = ed25519_dalek::SigningKey::from_bytes(&secret)
-                    .verifying_key()
-                    .to_bytes();
-                (secret, public)
-            } else {
-                derive(&seed, VERSION, role, index).unwrap()
-            };
+            let (secret, public) = derive(&seed, VERSION, role, index).unwrap();
             assert_eq!(
                 hex::encode(secret),
                 vector["private_hex"],
@@ -846,16 +851,15 @@ mod tests {
 
     #[test]
     fn an_unknown_role_is_refused() {
-        for role in [5, 6, 255] {
+        for role in [5, 255] {
             assert_eq!(Role::try_from(role), Err(DeriveError::UnknownRole(role)));
         }
         assert_eq!(Role::try_from(4), Ok(Role::PostHarness));
         assert_eq!(tau_web_lean::allocation::role_count(), 7);
         assert_eq!(tau_web_lean::allocation::index_limit(), MAX_INDEX + 1);
         for role in 0..=15 {
-            // The table's only row the harness does not derive is role 6.
             assert_eq!(
-                Role::try_from(role).is_ok() || role == 6,
+                Role::try_from(role).is_ok(),
                 tau_web_lean::allocation::role_row(role).is_some(),
                 "role {role}"
             );

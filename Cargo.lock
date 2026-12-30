@@ -2450,6 +2450,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.0",
+ "ssh-key",
  "syn 2.0.119",
  "tau-web-lean",
  "tokio",

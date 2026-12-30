@@ -31,6 +31,9 @@ pub struct AttestSenderKey(pub(crate) [u8; 32]);
 /// Role 2: a machine's attest recipient key, a secp256k1 secret.
 pub struct AttestRecipientKey(pub(crate) [u8; 32]);
 
+/// Role 6: a machine's one-time SSH host certificate authority, an RFC 8032 Ed25519 seed.
+pub struct AttestAuthorityKey(pub(crate) [u8; 32]);
+
 /// Role 3: a relay pass's relay key, a secp256k1 secret, which signs the relay AUTH.
 pub struct RelayKey(pub(crate) [u8; 32]);
 
@@ -145,6 +148,36 @@ impl sealed::Sealed for RelayKey {}
 impl Credential for RelayKey {
     const ROW: u8 = 4;
     const NAME: &'static str = "Relay key";
+}
+
+impl sealed::Sealed for AttestAuthorityKey {}
+impl Credential for AttestAuthorityKey {
+    const ROW: u8 = 25;
+    const NAME: &'static str = "Attest certificate authority";
+}
+
+impl Drop for AttestAuthorityKey {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
+}
+
+impl fmt::Debug for AttestAuthorityKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        redacted("AttestAuthorityKey", f)
+    }
+}
+
+impl AttestAuthorityKey {
+    pub fn public_key(&self) -> [u8; 32] {
+        ed25519_public(&self.0)
+    }
+
+    pub(crate) fn openssh(&self) -> Result<zeroize::Zeroizing<String>, ssh_key::Error> {
+        use ssh_key::private::{Ed25519Keypair, KeypairData};
+        ssh_key::PrivateKey::new(KeypairData::Ed25519(Ed25519Keypair::from_seed(&self.0)), "")?
+            .to_openssh(ssh_key::LineEnding::LF)
+    }
 }
 
 impl sealed::Sealed for PostHarnessCredential {}
@@ -387,6 +420,7 @@ mod tests {
             entry::<SshClientKey>(),
             entry::<AttestSenderKey>(),
             entry::<AttestRecipientKey>(),
+            entry::<AttestAuthorityKey>(),
             entry::<RelayKey>(),
             entry::<PostHarnessCredential>(),
             entry::<HostKeyPin>(),

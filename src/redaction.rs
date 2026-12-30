@@ -2,7 +2,8 @@
 
 use crate::allocation::{Family, Identity, Metadata};
 use crate::credential::{
-    AttestRecipientKey, AttestSenderKey, PostHarnessCredential, RelayKey, SshClientKey,
+    AttestAuthorityKey, AttestRecipientKey, AttestSenderKey, PostHarnessCredential, RelayKey,
+    SshClientKey,
 };
 use crate::seed::Seed;
 use crate::store::{Storage, Store, unlock_marks};
@@ -126,6 +127,7 @@ pub(crate) enum Derived {
     Ssh(SshClientKey),
     Sender(AttestSenderKey),
     Recipient(AttestRecipientKey),
+    Authority(AttestAuthorityKey),
     Relay(RelayKey),
     Handoff(PostHarnessCredential),
 }
@@ -136,6 +138,7 @@ impl Derived {
             Self::Ssh(key) => &key.0,
             Self::Sender(key) => &key.0,
             Self::Recipient(key) => &key.0,
+            Self::Authority(key) => &key.0,
             Self::Relay(key) => &key.0,
             Self::Handoff(key) => &key.0,
         }
@@ -255,7 +258,7 @@ impl SeedKeyCache {
             });
         let key_count = identities()
             .map(|identity| match identity.family {
-                Family::Machines => 3,
+                Family::Machines => 4,
                 Family::Passes | Family::Handoffs => 1,
             })
             .sum();
@@ -288,6 +291,7 @@ impl SeedKeyCache {
                     derive(seed.ssh_client_key(v, i).map(Derived::Ssh))?;
                     derive(seed.attest_sender_key(v, i).map(Derived::Sender))?;
                     derive(seed.attest_recipient_key(v, i).map(Derived::Recipient))?;
+                    derive(seed.attest_authority_key(v, i).map(Derived::Authority))?;
                 }
                 Family::Passes => {
                     derive(seed.relay_key(v, i).map(Derived::Relay))?;
@@ -297,7 +301,19 @@ impl SeedKeyCache {
                 }
             }
         }
-        let matcher = Matcher::new(|| keys.iter().map(|key| key.bytes()));
+        let authority_files: Vec<_> = keys
+            .iter()
+            .filter_map(|key| match key.as_ref() {
+                Derived::Authority(key) => Some(key.openssh()),
+                _ => None,
+            })
+            .collect::<Result<_, _>>()
+            .map_err(|_| crate::poc::wait::DERIVATION.to_string())?;
+        let matcher = Matcher::new(|| {
+            keys.iter()
+                .map(|key| key.bytes())
+                .chain(authority_files.iter().map(|file| file.as_bytes()))
+        });
         let mut current_identities = Vec::with_capacity(identities().count());
         current_identities.extend(identities().cloned());
         *slot = Some(Self {
