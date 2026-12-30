@@ -1374,3 +1374,27 @@ fn provisiond_followup_credited_activation_reads_balance_and_requires_a_new_pres
         2
     );
 }
+
+#[test]
+fn provisiond_followup_offer_traffic_bounds_are_independent() {
+    let forms = [
+        json!({"limit_bytes":1000}),
+        json!({"throttled_no_overage_gb":25}),
+        json!("unlimited"),
+        json!({"future_limit":3}),
+    ];
+    let offers: Vec<_> = forms
+        .iter()
+        .enumerate()
+        .map(|(index, bound)| {
+            let mut offer = offer();
+            offer["id"] = json!(format!("size-{index}"));
+            offer["traffic_bound"] = bound.clone();
+            offer
+        })
+        .collect();
+    let view = provisiond::offers_view(&json!({"offers":offers}), "lab").unwrap();
+    for (index, expected) in forms[..3].iter().chain([&json!("unknown")]).enumerate() {
+        assert_eq!(&view["offers"][index]["traffic_bound"], expected);
+    }
+}

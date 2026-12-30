@@ -374,8 +374,7 @@ pub(crate) fn offers_view(value: &Value, provider: &str) -> Option<Value> {
             "first_unit_sats":number(&offer["first_unit_sats"])?,
             "billing_unit_seconds":number(&offer["billing_unit_seconds"])?,
             "min_runway_seconds":number(&offer["min_runway_seconds"])?,
-            "traffic_bound":optional(&offer["traffic_bound"], |v| number(&v["limit_bytes"]))?
-                .map(|limit| json!({"limit_bytes":limit})),
+            "traffic_bound":traffic_bound(&offer["traffic_bound"]),
             "sold_out":offer["sold_out"] == true});
         if let Some(size) = offer["size"].as_object() {
             view["size"] = json!({
@@ -388,6 +387,22 @@ pub(crate) fn offers_view(value: &Value, provider: &str) -> Option<Value> {
         out.push(view);
     }
     Some(json!({"offers":out}))
+}
+
+fn traffic_bound(value: &Value) -> Value {
+    if value.is_null() || value == "unlimited" {
+        return value.clone();
+    }
+    if let Some(fields) = value.as_object()
+        && fields.len() == 1
+    {
+        for key in ["limit_bytes", "throttled_no_overage_gb"] {
+            if let Some(limit) = number(&value[key]) {
+                return json!({key:limit});
+            }
+        }
+    }
+    json!("unknown")
 }
 
 /// Catalogue prices are estimates. The provider enforces the order's explicit cap.
