@@ -1468,3 +1468,77 @@ fn provisiond_cancelled_invoice_stays_unpayable_after_reload() {
     assert_eq!(view["deposit"]["id"], replacement["id"]);
     assert!(view["deposit"]["lightning"]["invoice"].is_string());
 }
+
+fn review_pending_handover() -> (Store<MemoryStorage>, Script, Value) {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    approve(&mut store, &mut api, "machine-a");
+    balance(&mut api, 800);
+    api.reply(200, json!({"offers":[offer()]}));
+    api.operation_status = Some("queued");
+    let advance = |store: &mut Store<MemoryStorage>, api: &mut Script| {
+        block_on(store.provisiond_advance(
+            api,
+            &mut super::journey::CertificateIntroduction,
+            ORIGIN,
+            false,
+            false,
+            1000,
+        ))
+        .unwrap()
+    };
+    advance(&mut store, &mut api);
+    let order = api.requests.last().unwrap().2.clone().unwrap();
+    api.reply(200, operation(&order, "succeeded"));
+    api.reply(
+        200,
+        json!({"id":MACHINE,"state":"running","public_ips":["192.0.2.8"],
+        "provider_account":"lab","region":"reg","committed_sats":0}),
+    );
+    let view = advance(&mut store, &mut api);
+    assert_eq!(view["phase"], "first_contact");
+    (store, api, view["endpoint"].clone())
+}
+
+#[test]
+fn provisiond_review_disposed_unsent_delete_uses_a_new_intent() {
+    let (mut store, mut api, _) = review_pending_handover();
+    let approve_delete = || DeleteApproval {
+        machine: "machine-a".into(),
+        vendor_id: MACHINE.into(),
+        acknowledge_destruction: true,
+        abandon_unfinished: true,
+        session: None,
+        modes: vec![],
+    };
+    let before = api.requests.len();
+    store.storage.fault(Fault::Fail(4));
+    assert!(block_on(store.provisiond_delete(&mut api, ORIGIN, approve_delete(), 2000)).is_err());
+    assert_eq!(api.requests.len(), before);
+    let mut store = reopen(&store);
+    let call = store.dispatch.call_ids().last().copied().unwrap();
+    assert_eq!(
+        store.dispatch.call_operation(call),
+        Some(crate::dispatch::Operation::Destroy)
+    );
+    let report = block_on(store.dispose(crate::dispatch::Disposition {
+        machine: "machine-a".into(),
+        calls: vec![call],
+        continuation: crate::dispatch::Continuation::AsIfNotDone,
+        uncertainty: "No remote answer.".into(),
+    }))
+    .unwrap();
+    assert!(matches!(
+        report,
+        crate::dispatch::DispositionReport::Accepted { .. }
+    ));
+    let mut store = reopen(&store);
+    api.replies.push_back(None);
+    assert_eq!(
+        block_on(store.provisiond_delete(&mut api, ORIGIN, approve_delete(), 2001)).unwrap()["unknown"],
+        true
+    );
+    assert_eq!(store.dispatch.call_ids().len(), 2);
+    assert_ne!(store.dispatch.call_ids()[1], call);
+}

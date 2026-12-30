@@ -460,6 +460,14 @@ impl Dispatch {
     }
 
     pub fn check_request(&self, request: &Request) -> Result<Resource, RequestRefusal> {
+        self.check_request_except(request, None)
+    }
+
+    pub(crate) fn check_request_except(
+        &self,
+        request: &Request,
+        except: Option<u64>,
+    ) -> Result<Resource, RequestRefusal> {
         let resource = self
             .resolve(&request.target)
             .ok_or(RequestRefusal::Unmapped)?;
@@ -514,7 +522,7 @@ impl Dispatch {
             ..model::Question::harness(&request.target, request.operation, request.requester)
         };
         let mut projection = model::Projection::new(self);
-        projection.barrier(&resource, None).contact(&question);
+        projection.barrier(&resource, except).contact(&question);
         if request.operation == Operation::Create {
             projection.identity();
         }

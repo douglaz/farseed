@@ -2022,11 +2022,19 @@ impl<S: Storage> Store<S> {
         &self,
         request: &crate::dispatch::Request,
     ) -> Result<(), crate::dispatch::RequestRefusal> {
+        self.check_operation_except(request, None)
+    }
+
+    fn check_operation_except(
+        &self,
+        request: &crate::dispatch::Request,
+        except: Option<u64>,
+    ) -> Result<(), crate::dispatch::RequestRefusal> {
         use crate::dispatch::{Operation, RequestRefusal, Resource};
         if self.inference.ended {
             return Err(RequestRefusal::SessionsEnded);
         }
-        let resource = self.dispatch.check_request(request)?;
+        let resource = self.dispatch.check_request_except(request, except)?;
         if !matches!(request.operation, Operation::Read | Operation::Inference)
             && let Resource::Entry(machine) = &resource
             && self.pending_machine(machine)

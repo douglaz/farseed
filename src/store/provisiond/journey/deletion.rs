@@ -102,7 +102,7 @@ impl<S: Storage> Store<S> {
             || p.gone.is_some()
             || p.deleting
                 .as_ref()
-                .is_some_and(|(key, _)| !self.clear_delete_refusal(key))
+                .is_some_and(|(key, call)| !self.replaceable_delete(key, *call))
         {
             return Err(REFUSED.into());
         }
@@ -137,6 +137,14 @@ impl<S: Storage> Store<S> {
         self.provisiond_attempts
             .get(key)
             .is_some_and(|a| a.refusal.is_some() && !a.earlier_unanswered)
+    }
+
+    fn replaceable_delete(&self, key: &str, call: u64) -> bool {
+        self.clear_delete_refusal(key)
+            || (!self.provisiond_attempts.contains_key(key)
+                && self.dispatch.typed_calls.get(&call).is_some_and(|call| {
+                    matches!(call.state, crate::dispatch::CallState::Disposed { .. })
+                }))
     }
 
     pub(super) fn confirmed_delete(&self, p: &Purchase, operation: &Value) -> bool {
@@ -212,16 +220,20 @@ impl<S: Storage> Store<S> {
         self.authorize_delete(&approval)?;
         let request = delete_request(&p, &approval, crate::SPEC_COMMIT);
         let key = match &p.deleting {
-            Some((key, call)) if !self.clear_delete_refusal(key) => {
+            Some((key, call)) if !self.replaceable_delete(key, *call) => {
                 if self.provisiond_attempts.contains_key(key) {
                     return self
                         .provisiond_machine_status(api, origin, &p.plan.approval.machine, now_ms)
                         .await;
                 }
-                let previous = &self.dispatch.typed_calls.get(call).ok_or(REFUSED)?.intent;
-                if request.approved.as_ref() != Some(&previous.approved) {
+                let previous = self.dispatch.typed_calls.get(call).ok_or(REFUSED)?;
+                if previous.state != crate::dispatch::CallState::Unresolved
+                    || request.approved.as_ref() != Some(&previous.intent.approved)
+                {
                     return Err(REFUSED.into());
                 }
+                self.check_operation_except(&request, Some(*call))
+                    .map_err(|_| REFUSED)?;
                 key.clone()
             }
             _ => {
@@ -265,11 +277,15 @@ impl<S: Storage> Store<S> {
         p: &Purchase,
         now_ms: u64,
     ) -> Result<Value, String> {
-        let Some((key, _)) = &p.deleting else {
+        let Some((key, call)) = &p.deleting else {
             return Ok(Value::Null);
         };
         let Some(attempt) = self.provisiond_attempts.get(key) else {
-            return Ok(json!({"phase":"delete_approved"}));
+            return Ok(if self.replaceable_delete(key, *call) {
+                Value::Null
+            } else {
+                json!({"phase":"delete_approved"})
+            });
         };
         if let Some(refusal) = attempt.refusal {
             return Ok(json!({"phase":"delete_refused","refused":refusal}));
