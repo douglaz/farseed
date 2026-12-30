@@ -76,11 +76,11 @@ class PinWatch(unittest.TestCase):
                         'edition="2024"\n[build-dependencies]\ntoml="1"\n')
                     (repository / 'src').mkdir()
                     (repository / 'src/lib.rs').write_text('')
-                    for name in ('src/poc', 'templates/control-center',
+                    for name in ('src/bundle', 'src/poc', 'templates/control-center',
                                  'crates/tau-web-lean/src/generated'):
                         (repository / name).mkdir(parents=True)
                     for name in ('build.rs', 'session_gate.rs', 'spec_archive.rs', 'spec-tree.sha256', 'Cargo.lock',
-                                 'src/poc/template_blocks.rs',
+                                 'src/bundle/timing.toml', 'src/poc/template_blocks.rs',
                                  'templates/control-center/playbook.md',
                                  'crates/tau-web-lean/src/generated/allocation.rs',
                                  'crates/tau-web-lean/src/generated/dispatch.rs',
