@@ -500,7 +500,7 @@ async fn provider_request_inner(request: &str, recovery_generation: Option<u64>)
                 .await
                 .map(|_| None),
             Action::Approve { approval, selection } => {
-                if !store.procurement_review_selection().is_some_and(|current| current.same_terms(&selection)) {
+                if !store.procurement_review_selection().is_some_and(|current| api.vendor.same_terms(current, &selection)) {
                     return Err("The displayed configuration is stale or missing; review the current selection and approve it again.".into());
                 }
                 let fresh = matches!(store.procurement_current_view()["phase"].as_str(), None | Some("handed_off"));
@@ -649,8 +649,8 @@ impl Browser {
     }
 }
 impl Api for Browser {
-    fn check_vendor(&self, vendor: Vendor) -> Result<(), String> {
-        if self.vendor != vendor {
+    fn check_provider(&self, vendor: Vendor, origin: &str) -> Result<(), String> {
+        if self.vendor != vendor || self.origin != origin {
             return Err(REFUSED.into());
         }
         Ok(())

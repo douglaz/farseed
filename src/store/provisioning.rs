@@ -148,7 +148,10 @@ fn valid_email(email: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Purchase {
-    #[serde(default, skip_serializing_if = "Vendor::is_lnvps")]
+    #[serde(
+        default = "Vendor::legacy_lnvps",
+        skip_serializing_if = "Vendor::is_lnvps"
+    )]
     pub vendor: Vendor,
     pub origin: String,
     pub machine: String,
@@ -224,6 +227,7 @@ impl Purchase {
     pub(super) fn vendor_machine(&self) -> Option<crate::pins::Vendor> {
         self.target.as_ref()?;
         Some(crate::pins::Vendor {
+            provider: self.vendor,
             origin: self.origin.clone(),
             vm_id: id(self.vm.as_ref()?).ok()?,
         })
@@ -710,6 +714,13 @@ pub(crate) struct Choice {
     pub resources: Option<Value>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ReviewedSelection {
+    provider: Vendor,
+    origin: String,
+    selected: Selection,
+}
+
 #[cfg(any(target_arch = "wasm32", test))]
 #[derive(PartialEq)]
 pub(crate) struct RecoveryPublication {
@@ -824,15 +835,18 @@ impl<S: Storage> Store<S> {
         Ok(())
     }
     pub(crate) fn procurement_vendor(&self) -> Vendor {
-        self.procurement
-            .as_ref()
-            .filter(|p| p.target.is_none())
-            .map_or(Vendor::Lnvps, |p| p.vendor)
+        self.procurement_scope().0
     }
     pub(crate) fn procurement_origin(&self) -> &str {
+        self.procurement_scope().1
+    }
+    fn procurement_scope(&self) -> (Vendor, &str) {
         self.procurement
             .as_ref()
-            .map_or(&self.provider_origin, |p| &p.origin)
+            .filter(|p| p.target.is_none() || self.provider_origin.is_empty())
+            .map_or((self.provider_vendor, &self.provider_origin), |p| {
+                (p.vendor, &p.origin)
+            })
     }
     pub(crate) async fn procurement_configure(
         &mut self,
@@ -844,7 +858,7 @@ impl<S: Storage> Store<S> {
     }
     fn check_api(&self, api: &impl Api) -> Result<(), String> {
         api.current()?;
-        api.check_vendor(self.procurement_vendor())?;
+        api.check_provider(self.procurement_vendor(), self.procurement_origin())?;
         self.procurement_account(&api.account())
     }
     // One exchange, before the credential check every reply must pass.
@@ -1140,8 +1154,21 @@ impl<S: Storage> Store<S> {
     pub(crate) fn procurement_review_selection(&self) -> Option<&Selection> {
         match &self.procurement {
             Some(purchase) if purchase.target.is_none() => purchase.pending_selection.as_ref(),
-            _ => self.procurement_selection.as_ref(),
+            _ => self.reviewed_selection(),
         }
+    }
+    fn reviewed_selection(&self) -> Option<&Selection> {
+        let entry = self.procurement_selection.as_ref()?;
+        ((entry.provider, entry.origin.as_str()) == self.procurement_scope())
+            .then_some(&entry.selected)
+    }
+    fn set_reviewed_selection(&mut self, selected: Selection) {
+        let (provider, origin) = self.procurement_scope();
+        self.procurement_selection = Some(ReviewedSelection {
+            provider,
+            origin: origin.into(),
+            selected,
+        });
     }
     /// The current purchase's identity as the view reports it, without building the whole view.
     pub(crate) fn procurement_identity(&self) -> Value {
@@ -1283,7 +1310,7 @@ impl<S: Storage> Store<S> {
     }
     pub(crate) fn procurement_current_view(&self) -> Value {
         let Some(p) = &self.procurement else {
-            return json!({"origin":self.procurement_origin(),"selection":self.procurement_selection,"closed":self.closed_purchases.last().map(|p| closed_message(p, self.provider_account_entered()))});
+            return json!({"origin":self.procurement_origin(),"selection":self.reviewed_selection(),"closed":self.closed_purchases.last().map(|p| closed_message(p, self.provider_account_entered()))});
         };
         let payment = p
             .payment
@@ -1311,7 +1338,7 @@ impl<S: Storage> Store<S> {
             "approved"
         };
         let selection = if p.target.is_some() {
-            self.procurement_selection.as_ref()
+            self.reviewed_selection()
         } else {
             Some(p.pending_selection.as_ref().unwrap_or(&p.selected))
         };
@@ -1438,7 +1465,7 @@ impl<S: Storage> Store<S> {
             self.procurement_commit(Record::TermsChanged(selected))
                 .await
         } else {
-            self.procurement_selection = Some(selected);
+            self.set_reviewed_selection(selected);
             Ok(())
         }
     }
@@ -1601,7 +1628,7 @@ impl<S: Storage> Store<S> {
         let selected = existing
             .as_ref()
             .and_then(|p| p.pending_selection.clone())
-            .or_else(|| self.procurement_selection.clone())
+            .or_else(|| self.reviewed_selection().cloned())
             .ok_or("Fetch and choose an offer before approval.")?;
         // Approval authorizes exactly the displayed terms, never a newly fetched change.
         let (fresh, _) = self
@@ -1624,7 +1651,7 @@ impl<S: Storage> Store<S> {
             if existing.is_some() {
                 self.procurement_commit(Record::TermsChanged(fresh)).await?;
             } else {
-                self.procurement_selection = Some(fresh);
+                self.set_reviewed_selection(fresh);
             }
             return Err("The offer or price changed; review and approve the new terms.".into());
         }
@@ -1820,7 +1847,7 @@ impl<S: Storage> Store<S> {
             .closed_purchases
             .iter()
             .chain(&self.completed_purchases)
-            .filter(|closed| closed.origin == p.origin);
+            .filter(|closed| (closed.vendor, &closed.origin) == (p.vendor, &p.origin));
         let reused = match record {
             Record::Associated(vm) | Record::AssociatedWithSpares { vm, .. } => {
                 archived.any(|closed| {
@@ -1836,8 +1863,8 @@ impl<S: Storage> Store<S> {
                     closed
                         .payment
                         .as_ref()
-                        .and_then(|old| self.procurement_vendor().payment_id(old).ok())
-                        .zip(self.procurement_vendor().payment_id(payment).ok())
+                        .and_then(|old| p.vendor.payment_id(old).ok())
+                        .zip(p.vendor.payment_id(payment).ok())
                         .is_some_and(|(old, new)| old.eq_ignore_ascii_case(new))
                 }),
             _ => false,
@@ -2450,6 +2477,7 @@ impl<S: Storage> Store<S> {
             self.dispatch.current_installations.remove(&p.machine);
             self.dispatch.setup_approval = None;
             self.dispatch.poc_approvals.remove(&p.machine);
+            self.provider_vendor = p.vendor;
             self.provider_origin = p.origin.clone();
             self.procurement = None;
             self.procurement_selection = None;
@@ -2721,10 +2749,10 @@ impl<S: Storage> Store<S> {
             Some(hold) => return Err(crate::poc::targets::held(hold).into()),
             None => return Err(KEYS_CONFIRMED.into()),
         }
-        if saved.origin != self.procurement_origin() {
+        if (saved.provider, saved.origin.as_str()) != self.procurement_scope() {
             return Err(OTHER_ACCOUNT.into());
         }
-        let vendor = self.procurement_vendor();
+        let vendor = saved.provider;
         let request = vendor.get(saved.vm_id);
         let vm = match self.provider_response(api, request).await {
             Ok((_, vm)) => vm,

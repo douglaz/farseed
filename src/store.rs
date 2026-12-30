@@ -586,7 +586,8 @@ pub struct Store<S> {
     provider_emails: Vec<Zeroizing<String>>,
     closed_purchases: Vec<provisioning::Purchase>,
     completed_purchases: Vec<provisioning::Purchase>,
-    procurement_selection: Option<crate::poc::provisioning::Selection>,
+    procurement_selection: Option<provisioning::ReviewedSelection>,
+    provider_vendor: crate::poc::provisioning::Vendor,
     provider_origin: String,
     provider_account: Option<crate::poc::provisioning::Account>,
     provider_account_source: Option<crate::poc::provisioning::AccountSource>,
@@ -811,6 +812,8 @@ impl<S: Storage> Store<S> {
             closed_purchases: Vec::new(),
             completed_purchases: Vec::new(),
             procurement_selection: None,
+            // The page has one configured purchase provider.
+            provider_vendor: crate::poc::provisioning::Vendor::Lnvps,
             provider_origin: String::new(),
             provider_account: None,
             provider_account_source: None,

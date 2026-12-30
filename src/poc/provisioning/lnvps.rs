@@ -239,6 +239,11 @@ pub(crate) fn request_method_allowed(origin: &str, method: &str, url: &str) -> b
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AccountRecord {
+    #[serde(
+        default = "Vendor::legacy_lnvps",
+        skip_serializing_if = "Vendor::is_lnvps"
+    )]
+    pub vendor: Vendor,
     pub key: crate::poc::credit::SecretText,
     pub source: AccountSource,
     pub origin: String,
@@ -279,6 +284,7 @@ impl Account {
     }
     pub(crate) fn record(&self, source: AccountSource, origin: String) -> AccountRecord {
         AccountRecord {
+            vendor: Vendor::Lnvps,
             key: crate::poc::credit::SecretText(Zeroizing::new(hex::encode(*self.0))),
             source,
             origin,

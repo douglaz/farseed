@@ -54,6 +54,7 @@ fn published(book: &Book, keys: &[u8]) -> Book {
 
 fn vendor() -> Option<Vendor> {
     Some(Vendor {
+        provider: crate::poc::provisioning::Vendor::Lnvps,
         origin: "https://provider.invalid".into(),
         vm_id: 11,
     })

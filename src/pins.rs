@@ -300,8 +300,14 @@ pub struct HeldPin {
 }
 
 /// The provider's own name for a rental, which a verification read asks for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Vendor {
+    #[serde(
+        default = "crate::poc::provisioning::Vendor::legacy_lnvps",
+        skip_serializing_if = "crate::poc::provisioning::Vendor::is_lnvps"
+    )]
+    pub provider: crate::poc::provisioning::Vendor,
     pub origin: String,
     pub vm_id: u64,
 }
@@ -346,12 +352,7 @@ impl From<History> for Value {
             ("managed", history.managed.into()),
             (
                 "vendor",
-                history.vendor.map_or(Value::Null, |vendor| {
-                    object(vec![
-                        ("origin", vendor.origin.into()),
-                        ("vm_id", vendor.vm_id.into()),
-                    ])
-                }),
+                serde_json::to_value(history.vendor).expect("serializable rental identity"),
             ),
         ])
     }
@@ -360,11 +361,10 @@ impl From<History> for Value {
 impl TryFrom<Value> for History {
     type Error = &'static str;
 
-    fn try_from(value: Value) -> Result<History, Self::Error> {
+    fn try_from(mut value: Value) -> Result<History, Self::Error> {
         fn list<T>(value: &Value, read: impl Fn(&Value) -> Option<T>) -> Option<Vec<T>> {
             value.as_array()?.iter().map(read).collect()
         }
-        let text = |value: &Value| value.as_str().map(String::from);
         let read = || {
             Some(History {
                 installation: value["installation"].as_u64()?,
@@ -380,15 +380,16 @@ impl TryFrom<Value> for History {
                 managed: value["managed"].as_bool()?,
                 vendor: match &value["vendor"] {
                     Value::Null => None,
-                    vendor => Some(Vendor {
-                        origin: text(&vendor["origin"])?,
-                        vm_id: vendor["vm_id"].as_u64()?,
-                    }),
+                    vendor => Some(serde_json::from_value(vendor.clone()).ok()?),
                 },
             })
         };
         // Written back, it is the same value: no member is missing, unknown or passed over.
-        read()
+        let history = read();
+        if let Some(vendor) = history.as_ref().and_then(|entry| entry.vendor.as_ref()) {
+            value["vendor"] = serde_json::to_value(vendor).expect("serializable rental identity");
+        }
+        history
             .filter(|history| Value::from(history.clone()) == value)
             .ok_or("a host-pin history is not one this build reads")
     }

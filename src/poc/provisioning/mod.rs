@@ -15,10 +15,9 @@ pub(crate) use lnvps::{AccountRecord, AccountSource};
 pub(crate) use lnvps::{KEY_WAIT, PublishedKeys};
 pub(crate) const EMAIL_REQUIRED: &str = lnvps::EMAIL_REQUIRED;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Vendor {
-    #[default]
     Lnvps,
 }
 
@@ -28,7 +27,7 @@ pub struct UnsupportedVendor;
 impl<'de> Deserialize<'de> for Vendor {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let id = String::deserialize(deserializer)?;
-        Self::from_id(Some(&id)).map_err(|_| serde::de::Error::custom("unsupported vendor"))
+        Self::from_id(&id).map_err(|_| serde::de::Error::custom("unsupported vendor"))
     }
 }
 
@@ -54,12 +53,17 @@ impl Vendor {
     pub fn is_lnvps(&self) -> bool {
         matches!(self, Self::Lnvps)
     }
-    pub fn from_id(id: Option<&str>) -> Result<Self, UnsupportedVendor> {
+    pub fn from_id(id: &str) -> Result<Self, UnsupportedVendor> {
         match id {
-            None | Some("lnvps") => Ok(Self::Lnvps),
-            Some(_) => Err(UnsupportedVendor),
+            "lnvps" => Ok(Self::Lnvps),
+            _ => Err(UnsupportedVendor),
         }
     }
+    // The original vault and server-list formats predate the provider field.
+    pub(crate) fn legacy_lnvps() -> Self {
+        Self::Lnvps
+    }
+
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Lnvps => lnvps::NAME,
@@ -602,7 +606,7 @@ pub(crate) trait Api {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, ReadError>;
-    fn check_vendor(&self, vendor: Vendor) -> Result<(), String> {
+    fn check_provider(&self, vendor: Vendor, _origin: &str) -> Result<(), String> {
         if vendor != Vendor::Lnvps {
             return Err(REFUSED.into());
         }

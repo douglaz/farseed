@@ -61,7 +61,9 @@ impl<S: Storage> Store<S> {
             return Err("Provider origin contains protected or unscannable material.".into());
         }
         let record = account.record(source, normalized.clone());
+        let vendor = record.vendor;
         self.commit(&Event::PocProviderAccount(record)).await?;
+        self.provider_vendor = vendor;
         self.provider_origin = normalized;
         self.procurement_selection = None;
         self.provider_account = Some(account.copy());
@@ -72,6 +74,7 @@ impl<S: Storage> Store<S> {
     pub(super) fn replay_provider_account(&mut self, record: &AccountRecord) -> Result<(), String> {
         self.provider_entry_ready()?;
         let account = record.account()?;
+        self.provider_vendor = record.vendor;
         self.provider_origin = record.origin.clone();
         self.provider_account = Some(account);
         self.provider_account_source = Some(record.source);

@@ -754,3 +754,18 @@ fn deployment_relay_malformed_unlock_envelope_never_echoes_the_key() {
         );
     }
 }
+
+#[test]
+fn provider_account_reads_explicit_lnvps_and_writes_legacy_shape() {
+    let legacy = json!({
+        "key": "12".repeat(32), "source": "generated", "origin": "https://fixture.invalid",
+    });
+    let mut named = legacy.clone();
+    named["vendor"] = json!("lnvps");
+    let account: AccountRecord = serde_json::from_value(named.clone()).unwrap();
+    assert_eq!(serde_json::to_value(account).unwrap(), legacy);
+    for invalid in [json!("unknown"), Value::Null] {
+        named["vendor"] = invalid;
+        assert!(serde_json::from_value::<AccountRecord>(named.clone()).is_err());
+    }
+}
