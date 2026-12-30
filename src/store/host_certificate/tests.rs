@@ -462,3 +462,33 @@ fn certificate_race_restart_and_first_session_against_sshd() {
     let (_, (verdict, _, _)) = runtime.block_on(handshake(&mut store, &loser.address));
     assert_eq!(verdict, Err(pins::Refused::Halted(Halt::NoPin)));
 }
+
+#[test]
+fn first_contact_endpoint_replays_without_admitting_ordinary_access() {
+    let (storage, mut store, extra) = fresh();
+    let mut endpoint = crate::poc::targets::TargetRecord {
+        machine: MACHINE.into(),
+        relay: "wss://relay.invalid/".into(),
+        profile: "v1".into(),
+        host: "192.0.2.1".into(),
+        port: 22,
+        user: "root".into(),
+        elevation: crate::jobs::Elevation::None,
+        pin: String::new(),
+    };
+    assert!(block_on(store.bind_first_contact(&endpoint)).is_err());
+    block_on(store.prepare_host_certificate(MACHINE)).unwrap();
+    let contact = block_on(store.bind_first_contact(&endpoint)).unwrap();
+    let mut store = reopen(&storage, extra);
+    assert!(block_on(store.prepare_host_certificate(MACHINE)).is_err());
+    assert_eq!(
+        block_on(store.bind_first_contact(&endpoint)).unwrap(),
+        contact
+    );
+    assert!(crate::poc::targets::resolve(&store, MACHINE).is_err());
+    assert!(
+        block_on(store.probe_open(MACHINE, vec![crate::poc::completion::Read::Vitals])).is_err()
+    );
+    endpoint.host = "192.0.2.2".into();
+    assert!(block_on(store.bind_first_contact(&endpoint)).is_err());
+}

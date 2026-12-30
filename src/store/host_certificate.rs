@@ -1,6 +1,7 @@
 //! CHN-R5a: boot-time authority and the journal transition from certificate to pin.
 use super::*;
 use crate::pins::{Halt, System};
+use crate::poc::targets::TargetRecord;
 use ssh_key::{Certificate, HashAlg, PublicKey, public};
 
 /// Placeholder until the slowest first boot plus time to first contact is measured (CHN-6).
@@ -17,6 +18,7 @@ const CLOCK: &str = "The clock is unavailable for this certificate introduction.
 pub enum Refusal {
     Expired,
     InvalidCertificate,
+    PlainKey,
 }
 
 impl Refusal {
@@ -26,6 +28,7 @@ impl Refusal {
             Self::InvalidCertificate => {
                 "The machine did not present its authorized host certificate."
             }
+            Self::PlainKey => "The machine is still waiting to install its host certificate.",
         }
     }
 }
@@ -44,6 +47,11 @@ pub(crate) enum Record {
         route: Route,
         authority: String,
         deadline: u64,
+    },
+    Endpoint {
+        binding: Binding,
+        installation: u64,
+        endpoint: Box<TargetRecord>,
     },
     Expired {
         binding: Binding,
@@ -68,14 +76,37 @@ pub(crate) struct Binding {
 }
 
 enum State {
-    Open { authority: String, deadline: u64 },
+    Open {
+        authority: String,
+        deadline: u64,
+    },
     Expired,
-    Consumed { installation: u64, removed: bool },
+    Consumed {
+        installation: u64,
+        fingerprint: Option<String>,
+        removed: bool,
+    },
 }
 
 pub(super) struct Introduction {
     binding: Binding,
     state: State,
+    endpoint: Option<Contact>,
+}
+
+/// The exact endpoint the typed purchase supplied for this installation's introduction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Contact {
+    binding: Binding,
+    installation: u64,
+    pub(crate) deadline: u64,
+    pub(crate) endpoint: TargetRecord,
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) enum ContactStatus {
+    Open,
+    Pinned { fingerprint: String, removed: bool },
 }
 
 // Read inside the writer's critical section, including for callbacks delayed by another handshake.
@@ -205,6 +236,7 @@ impl<S: Storage> Store<S> {
             || allocation.restored_from_import()
             || allocation.create_intents().contains(identity)
             || self.introduction(binding).is_some()
+            || self.pins.current_installation(&binding.machine, identity) != 0
             || !allocation
                 .entries()
                 .iter()
@@ -271,6 +303,7 @@ impl<S: Storage> Store<S> {
             return Ok(false);
         };
         if intro.binding != binding
+            || self.pins.current_installation(machine, &binding.identity) != 0
             || !self.allocation.as_ref().is_some_and(|allocation| {
                 allocation.entries().iter().any(|entry| {
                     entry.identity == binding.identity
@@ -298,6 +331,119 @@ impl<S: Storage> Store<S> {
             State::Consumed { .. } => return Ok(false),
         }
         Err(pins::Refused::Introduction(Refusal::Expired))
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) async fn bind_first_contact(
+        &mut self,
+        endpoint: &TargetRecord,
+    ) -> Result<Contact, pins::Refused> {
+        self.authority.ordinary().map_err(pins::Refused::Journal)?;
+        let machine = &endpoint.machine;
+        let binding = self
+            .certificate_binding(machine)
+            .ok_or_else(no_introduction)?;
+        if let Some(contact) = self
+            .introduction(&binding)
+            .and_then(|i| i.endpoint.as_ref())
+        {
+            return if &contact.endpoint == endpoint && contact.binding == binding {
+                Ok(contact.clone())
+            } else {
+                Err(no_introduction())
+            };
+        }
+        if !self.host_certificate_open(machine).await? {
+            return Err(no_introduction());
+        }
+        let installation = self.pins.current_installation(machine, &binding.identity);
+        self.write_host_certificate(Record::Endpoint {
+            binding: binding.clone(),
+            installation,
+            endpoint: Box::new(endpoint.clone()),
+        })
+        .await
+        .map_err(pins::Refused::Journal)?;
+        self.introduction(&binding)
+            .and_then(|intro| intro.endpoint.clone())
+            .ok_or_else(no_introduction)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) async fn first_contact_status(
+        &mut self,
+        contact: &Contact,
+    ) -> Result<ContactStatus, pins::Refused> {
+        self.authority.ordinary().map_err(pins::Refused::Journal)?;
+        if self.failed.is_some() || self.inference.ended {
+            return Err(no_introduction());
+        }
+        let Binding { machine, identity } = &contact.binding;
+        self.check_bindable_identity(identity, "first contact")
+            .map_err(pins::Refused::Journal)?;
+        self.dispatch
+            .check_contact(&crate::dispatch::Target::Entry(machine.clone()))
+            .map_err(|_| no_introduction())?;
+        if self.certificate_binding(machine).as_ref() != Some(&contact.binding)
+            || self.pins.current_installation(machine, identity) != contact.installation
+            || self.restored_targets.contains(machine)
+        {
+            return Err(no_introduction());
+        }
+        let intro = self
+            .introduction(&contact.binding)
+            .ok_or_else(no_introduction)?;
+        if intro.endpoint.as_ref() != Some(contact) {
+            return Err(no_introduction());
+        }
+        match intro.state {
+            State::Consumed {
+                ref fingerprint,
+                removed,
+                ..
+            } if self.pins.has_active_certificate(machine, identity) => {
+                let fingerprint = fingerprint.as_ref().ok_or_else(no_introduction)?;
+                if self
+                    .pins
+                    .check(machine, System::Installed, fingerprint)
+                    .is_err()
+                {
+                    return Err(no_introduction());
+                }
+                Ok(ContactStatus::Pinned {
+                    fingerprint: fingerprint.clone(),
+                    removed,
+                })
+            }
+            State::Open { .. } | State::Expired => {
+                if self.host_certificate_open(machine).await? {
+                    Ok(ContactStatus::Open)
+                } else {
+                    Err(no_introduction())
+                }
+            }
+            _ => Err(no_introduction()),
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn first_contact_session(
+        &self,
+        contact: &Contact,
+    ) -> Result<Session, pins::Refused> {
+        let identity = &contact.binding.identity;
+        let key = self
+            .seed()
+            .filter(|seed| seed.id() == identity.seed)
+            .ok_or_else(no_introduction)?
+            .ssh_client_key(identity.derivation_version, identity.index)
+            .map_err(|_| no_introduction())?;
+        let machine = contact.binding.machine.clone();
+        Ok(Session::new(
+            format!("first-contact-{machine}"),
+            machine,
+            key,
+        ))
     }
 
     /// Call from the SSH key-exchange callback, after proof of possession and before authentication.
@@ -359,6 +505,7 @@ impl<S: Storage> Store<S> {
             Some(State::Consumed {
                 installation: accepted,
                 removed: false,
+                ..
             }) if *accepted == installation => Some(installation),
             None => Some(installation),
             _ => None,
@@ -402,6 +549,7 @@ impl<S: Storage> Store<S> {
     ) -> Result<(Introduction, Option<crate::pins::Book>), String> {
         let binding = match record {
             Record::Open { binding, .. }
+            | Record::Endpoint { binding, .. }
             | Record::Expired { binding }
             | Record::Consumed { binding, .. }
             | Record::Removed { binding, .. } => binding,
@@ -413,6 +561,7 @@ impl<S: Storage> Store<S> {
             .introduction(binding)
             .filter(|intro| intro.binding == *binding);
         let mut book = None;
+        let mut endpoint = current.and_then(|intro| intro.endpoint.clone());
         let state = match (record, current.map(|intro| &intro.state)) {
             (
                 Record::Open {
@@ -439,6 +588,37 @@ impl<S: Storage> Store<S> {
                     deadline: *deadline,
                 }
             }
+            (
+                Record::Endpoint {
+                    installation,
+                    endpoint: target,
+                    ..
+                },
+                Some(State::Open {
+                    deadline,
+                    authority,
+                }),
+            ) if endpoint.is_none()
+                && *installation == 0
+                && *installation
+                    == self
+                        .pins
+                        .current_installation(&binding.machine, &binding.identity)
+                && target.machine == binding.machine
+                && target.pin.is_empty() =>
+            {
+                crate::poc::targets::certificate_endpoint(self, target)?;
+                endpoint = Some(Contact {
+                    binding: binding.clone(),
+                    installation: *installation,
+                    deadline: *deadline,
+                    endpoint: *target.clone(),
+                });
+                State::Open {
+                    deadline: *deadline,
+                    authority: authority.clone(),
+                }
+            }
             (Record::Expired { .. }, Some(State::Open { .. })) => State::Expired,
             (
                 Record::Consumed {
@@ -456,6 +636,7 @@ impl<S: Storage> Store<S> {
                 )?);
                 State::Consumed {
                     installation: *installation,
+                    fingerprint: Some(fingerprint.clone()),
                     removed: false,
                 }
             }
@@ -470,6 +651,7 @@ impl<S: Storage> Store<S> {
             {
                 State::Consumed {
                     installation: *installation,
+                    fingerprint: None,
                     removed: true,
                 }
             }
@@ -477,10 +659,12 @@ impl<S: Storage> Store<S> {
                 Record::Removed { installation, .. },
                 Some(State::Consumed {
                     installation: accepted,
+                    fingerprint,
                     removed: false,
                 }),
             ) if installation == accepted => State::Consumed {
                 installation: *accepted,
+                fingerprint: fingerprint.clone(),
                 removed: true,
             },
             _ => return Err(INELIGIBLE.into()),
@@ -489,6 +673,7 @@ impl<S: Storage> Store<S> {
             Introduction {
                 binding: binding.clone(),
                 state,
+                endpoint,
             },
             book,
         ))
@@ -507,5 +692,13 @@ impl<S: Storage> Store<S> {
     }
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+fn no_introduction() -> pins::Refused {
+    pins::Refused::Halted(Halt::NoPin)
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
+
+#[cfg(all(target_arch = "wasm32", feature = "tracer"))]
+mod browser_fixture;

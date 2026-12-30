@@ -1,5 +1,6 @@
 // The harness worker alone holds the seed and keys. Only the dedicated seed-backup display
 // carries words to the page; re-entry and passphrase buffers are zero-filled by the module.
+import { first_contact_visibility } from './pkg/tau_web.js';
 import init, { spec_commit, open, create, unlock, seed_backup_display, seed_backup_answer, seed_backup_reentry, seed_backup_skip, seed_backup_redisplay, setup_approve, setup_answer, bind, goal_request, accept_page_goal, TaskPublication, requirements_answer, delivery_request, retire_runtime, sweep_inference, lifecycle_transition, publication_generation, publish_report, verify_inference_clock, withdraw_reinstall } from './pkg/tau_web.js';
 import { identify_execution, wake_tasks, task_presence, poc_configure, poc_key_is_set, poc_enroll, poc_bind, poc_public_keys, poc_accept, poc_download, poc_machine_files, poc_machine_download, poc_probe, poc_points, publish_task_details, publish_delivery_details, check_page_aggregate } from './pkg/tau_web.js';
 import { credit_request, leftover_read } from './pkg/tau_web.js';
@@ -100,6 +101,7 @@ try {
   const result = await wasmReady;
   if (result.error) throw result.error;
   identify_execution(incarnation);
+  first_contact_visibility(initialPresence?.visible === true);
   task_presence(initialPresence?.visible === true, initialPresence?.online === true);
   try {
     const accepted = await deployment_configure(typeof deployment?.origin === 'string' ? deployment.origin : undefined,
@@ -473,7 +475,7 @@ onmessage = async ({ data: envelope }) => {
     retirementRequested = true;
     clearPendingPocConfiguration();
     clearTimeout(paymentTimer); paymentTimer = null;
-    stopReadiness(); stopEmail(); provider_visibility(false);
+    stopReadiness(); stopEmail(); provider_visibility(false); first_contact_visibility(false);
     await retire_runtime();
     postMessage({ runtime_retired: true });
     return;
@@ -482,8 +484,9 @@ onmessage = async ({ data: envelope }) => {
     const configurationLifecycle = ++pocConfigurationLifecycle;
     pocConfigurationRevalidating = true;
     clearTimeout(pocConfigurationTimer); pocConfigurationTimer = null;
-    if (data.lifecycle === 'hidden' || data.lifecycle === 'freeze') { readinessLifecycle++; pageVisible = false; clearTimeout(paymentTimer); paymentTimer = null; stopReadiness(); stopEmail(); provider_visibility(false); }
+    if (data.lifecycle === 'hidden' || data.lifecycle === 'freeze') { readinessLifecycle++; pageVisible = false; clearTimeout(paymentTimer); paymentTimer = null; stopReadiness(); stopEmail(); provider_visibility(false); first_contact_visibility(false); }
     if (data.lifecycle === 'visible' || data.lifecycle === 'resume') { pageVisible = true; provider_visibility(true); }
+    if (data.lifecycle === 'visible') first_contact_visibility(true);
     const report = await lifecycle_transition(data.lifecycle);
     Object.assign(wake, {generation:publication_generation(), identity:JSON.stringify(JSON.parse(report).procurement?.identity)});
     await reportStore(report);
@@ -497,6 +500,7 @@ onmessage = async ({ data: envelope }) => {
   }
   if (data.task_presence && exactMembers(data.task_presence, ['visible', 'online']) &&
       typeof data.task_presence.visible === 'boolean' && typeof data.task_presence.online === 'boolean') {
+    first_contact_visibility(data.task_presence.visible);
     task_presence(data.task_presence.visible, data.task_presence.online);
     if (data.task_presence.visible && data.task_presence.online && lastReport?.state === 'unlocked') void leftoverLine();
     return;

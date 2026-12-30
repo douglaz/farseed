@@ -20,6 +20,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use ws_stream_wasm::{WsEvent, WsMessage, WsMeta, WsStream};
 
+pub mod first_contact;
+
 type RelayGate = Arc<tokio::sync::Mutex<Option<f64>>>;
 thread_local! {
     // Destination host only: the relay shares its pace across ports. Worker memory only.
@@ -121,20 +123,6 @@ async fn access(
     let store = local
         .store()
         .ok_or_else(|| Refusal::Failed("locked before target resolution".into()))?;
-    let open = store
-        .host_certificate_open(&target.machine)
-        .await
-        .map_err(|why| match why {
-            Refused::Introduction(why) => Refusal::HostIntroduction(why),
-            Refused::Journal(why) => Refusal::Journal(why),
-            Refused::Halted(_) => Refusal::NoPin,
-        })?;
-    if open {
-        let record = store.poc_target(&target.machine).ok_or(Refusal::NoPin)?;
-        let endpoint =
-            crate::poc::targets::certificate_endpoint(store, record).map_err(Refusal::Failed)?;
-        return Ok((endpoint, record.elevation, None));
-    }
     let (resolved, pins) =
         crate::poc::targets::resolve(store, &target.machine).map_err(Refusal::Failed)?;
     let pin = pins.pin(&target.machine).ok_or(Refusal::NoPin)?;
@@ -152,6 +140,7 @@ pub enum Refusal {
     /// No pin for the machine: refused before the relay is contacted (`CHN-R4`, `CNF-23`).
     NoPin,
     HostIntroduction(host_certificate::Refusal),
+    CertificateRemovalPending,
     NoEntry(String),
     Unbound(String),
     Provenance,
@@ -223,9 +212,13 @@ impl Refusal {
             Refusal::HostIntroduction(why) => json!({
                 "refused": match why {
                     host_certificate::Refusal::Expired => "host-introduction-expired",
-                    host_certificate::Refusal::InvalidCertificate => "host-certificate-refused",
+                    host_certificate::Refusal::InvalidCertificate | host_certificate::Refusal::PlainKey => "host-certificate-refused",
                 },
                 "why": why.message(),
+            }),
+            Refusal::CertificateRemovalPending => json!({
+                "refused": "failed",
+                "why": "The server could not remove its SSH host certificate setting. Removal is still pending.",
             }),
             Refusal::NoCredentials => json!({ "refused": "no-credentials" }),
             Refusal::Relay { reason, close_code } => {
@@ -324,6 +317,7 @@ struct PinCheck {
     machine: String,
     /// The pins of a target outside the store, held to its one given pin.
     given: Option<Book>,
+    first_contact: Option<first_contact::Attempt>,
     presented: Arc<Mutex<Option<String>>>,
     stopped: Arc<Mutex<Option<Stopped>>>,
     generation: u64,
@@ -342,6 +336,7 @@ impl PinCheck {
         let session = self.session.clone();
         let machine = self.machine.clone();
         let given = self.given.clone();
+        let first_contact = self.first_contact.clone();
         let generation = self.generation;
         let (reply, answer) = tokio::sync::oneshot::channel();
         wasm_bindgen_futures::spawn_local(async move {
@@ -351,6 +346,15 @@ impl PinCheck {
             let current = owner.generation() == generation && owner.ordinary().is_ok();
             let verdict = async {
                 let store = local.store().ok_or(Stopped::Stale)?;
+                if let Some(attempt) = first_contact {
+                    if !current || !attempt.live() {
+                        return Err(Stopped::Stale);
+                    }
+                    return attempt
+                        .admit(store, presented)
+                        .await
+                        .map_err(Stopped::Refused);
+                }
                 let checked = presented.as_ref().map_or(Ok(()), |(key, _)| {
                     given.as_ref().unwrap_or_else(|| store.host_pins()).check(
                         &machine,
@@ -370,8 +374,8 @@ impl PinCheck {
                     );
                 }
                 match presented {
-                    Some((key, certificate)) if given.is_none() => store
-                        .check_server_host_key(&machine, &key, certificate.as_ref())
+                    Some((key, _)) if given.is_none() => store
+                        .check_host_key(&machine, System::Installed, &key)
                         .await
                         .map_err(Stopped::Refused),
                     _ => checked.map_err(|halt| Stopped::Refused(Refused::Halted(halt))),
@@ -1782,6 +1786,7 @@ impl Watch {
 impl Drop for Watch {
     fn drop(&mut self) {
         self.worker.clear_interval_with_handle(self.timer);
+        let _ = self.state.websocket.close();
     }
 }
 
@@ -1819,16 +1824,50 @@ async fn connect(
     stop: &std::rc::Rc<wait::Stop>,
     #[cfg(feature = "tracer")] tamper_auth: bool,
 ) -> Result<(Ssh, String, String, Link), Refusal> {
-    stop.associate(&session.identity);
     let (target, elevation, stored_pin) = access(target).await?;
-    let target = &target;
-    let introduced = target.stored && stored_pin.is_none();
     let pinned = if target.stored {
-        stored_pin
+        stored_pin.ok_or(Refusal::NoPin)?
     } else {
-        Some(pins.pin(&target.machine).ok_or(Refusal::NoPin)?)
-    }
-    .map(|pin| pin.0);
+        pins.pin(&target.machine).ok_or(Refusal::NoPin)?
+    };
+    connect_target(
+        Connection {
+            target,
+            elevation,
+            pin: Some(pinned.0),
+            first_contact: None,
+        },
+        journal,
+        session,
+        stop,
+        #[cfg(feature = "tracer")]
+        tamper_auth,
+    )
+    .await
+}
+
+struct Connection {
+    target: Target,
+    elevation: jobs::Elevation,
+    pin: Option<String>,
+    first_contact: Option<first_contact::Attempt>,
+}
+
+async fn connect_target(
+    connection: Connection,
+    journal: &dyn Opens,
+    session: &Session,
+    stop: &std::rc::Rc<wait::Stop>,
+    #[cfg(feature = "tracer")] tamper_auth: bool,
+) -> Result<(Ssh, String, String, Link), Refusal> {
+    let Connection {
+        target,
+        elevation,
+        pin: pinned,
+        first_contact,
+    } = connection;
+    let target = &target;
+    stop.associate(&session.identity);
     if !journal.has_keys() {
         return Err(Refusal::NoCredentials);
     }
@@ -1847,7 +1886,7 @@ async fn connect(
         .map_err(|e| Refusal::Failed(format!("ssh client key: {e}")))?
     };
 
-    let url = if introduced {
+    let url = if first_contact.is_some() && pinned.is_none() {
         target.certificate_contact_url()
     } else {
         target.contact_url(pinned.as_deref())
@@ -1859,7 +1898,6 @@ async fn connect(
     let mut retries = 0;
     let mut not_before = 0.0;
     let (ws, socket, websocket, watch) = loop {
-        journal.holds(session).await?;
         if stop.stopped() {
             return Err(Refusal::Journal("stale relay continuation".into()));
         }
@@ -1868,9 +1906,7 @@ async fn connect(
         if back_off > 0.0 {
             relay_wait(back_off as i32, stop).await?;
         }
-        if introduced && &access(target).await?.0 != target {
-            return Err(Refusal::Provenance);
-        }
+        journal.holds(session).await?;
         let websocket_timing = Timer::new(cycle, Mark::WebsocketOpen);
         // A relay that accepts the connection and then says nothing ends as a lost connection.
         let opening = std::pin::pin!(WsMeta::connect(&url, None));
@@ -1940,9 +1976,6 @@ async fn connect(
         if stop.stopped() {
             return Err(Refusal::Journal("stale relay continuation".into()));
         }
-        if introduced && &access(target).await?.0 != target {
-            return Err(Refusal::Provenance);
-        }
         *slot = Some(relay_now()?);
         ws.send(WsMessage::Text(auth.to_string()))
             .await
@@ -1992,6 +2025,7 @@ async fn connect(
         machine: target.machine.clone(),
         given: (!target.stored)
             .then(|| Book::given(&target.machine, pinned.as_deref().expect("given pin"))),
+        first_contact: first_contact.clone(),
         presented: presented.clone(),
         stopped: stopped.clone(),
         generation: crate::lifecycle::owner().generation(),
@@ -2015,7 +2049,7 @@ async fn connect(
     let host_keys = crate::pins::HOST_KEY_ALGORITHMS.iter();
     let config = Arc::new(client::Config {
         preferred: russh::Preferred {
-            host_key_certificates: if introduced || pending_removal {
+            host_key_certificates: if first_contact.is_some() || pending_removal {
                 std::borrow::Cow::Borrowed(&[ssh_key::Algorithm::Ed25519])
             } else {
                 Default::default()
@@ -2067,6 +2101,10 @@ async fn connect(
         .clone()
         .unwrap_or_default();
 
+    #[cfg(feature = "tracer")]
+    if first_contact.is_some() {
+        crate::testonly::session_point("first_contact_before_login").await;
+    }
     journal.holds(session).await?;
     let login_timing = Timer::new(cycle, Mark::Login);
     let auth = ssh
@@ -2086,7 +2124,11 @@ async fn connect(
     if !auth.success() {
         return Err(Refusal::Failed(format!("authentication refused: {auth:?}")));
     }
-    if introduced || pending_removal {
+    #[cfg(feature = "tracer")]
+    if first_contact.is_some() {
+        crate::testonly::session_point("first_contact_before_removal").await;
+    }
+    if first_contact.is_some() || pending_removal {
         journal.holds(session).await?;
         remove_host_certificate(&ssh, journal, session, target, elevation).await?;
     }
@@ -2113,9 +2155,7 @@ async fn connect(
     ))
 }
 
-/// A fixed first-session command. If the server refuses it, for example because another sshd setting is
-/// broken, the removal stays pending for the next connection and this one goes on: the pin alone admits
-/// the server, and the person may need this connection to repair it.
+/// A fixed first-session command. Only an exit status of zero settles durable removal.
 async fn remove_host_certificate(
     ssh: &client::Handle<PinCheck>,
     journal: &dyn Opens,
@@ -2146,6 +2186,8 @@ async fn remove_host_certificate(
         )
         .await
         .map_err(|e| Refusal::Transport(e.to_string()))?;
+    #[cfg(feature = "tracer")]
+    crate::testonly::session_point("first_contact_removal_sent").await;
     while let Some(message) = channel.wait().await {
         match message {
             ChannelMsg::ExitStatus { exit_status: 0 } => {
@@ -2158,11 +2200,16 @@ async fn remove_host_certificate(
                     .await
                     .map_err(Refusal::Journal);
             }
-            ChannelMsg::ExitStatus { .. } | ChannelMsg::Failure | ChannelMsg::Close => break,
+            ChannelMsg::ExitStatus { .. } | ChannelMsg::ExitSignal { .. } | ChannelMsg::Failure => {
+                return Err(Refusal::CertificateRemovalPending);
+            }
+            ChannelMsg::Close => break,
             _ => {}
         }
     }
-    Ok(())
+    Err(Refusal::Transport(
+        "The connection closed before the server confirmed SSH host certificate removal.".into(),
+    ))
 }
 
 /// The next frame, which the handshake requires to be a JSON text frame.

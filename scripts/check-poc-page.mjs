@@ -1,3 +1,4 @@
+import {firstBootFixture, firstContactProof} from './first-contact-page.mjs';
 import {fixtureAssetType} from './live-www.mjs';
 import {createServer} from 'node:http';
 import {enrollFixture} from './enroll-fixture.mjs';
@@ -512,10 +513,13 @@ if (name==='wire') {
 const startCases=[...completionCases,'browser-close','start-defaults','start-approval','start-interruption','start-approval-configuration'];
 if(name==='list-start'){console.log(JSON.stringify(startCases));process.exit(0);}
 const resumeCases=[...startCases,...pendingCases,'resume-lock','resume-reload','resume-loss','resume-stale-fetch','resume-freeze','resume-append','resume-approval','resume-end','resume-configuration'];
+const firstContact = name === 'first-contact';
 const realResume=resumeCases.includes(name) || creditCase || layoutCases.includes(name);
-if (![...layoutCases,...creditCases,...resumeCases,'resume-envelopes','approval-refusal','goal-span','job-span','future-revision','metadata-key','mismatched-terminal','first-key','rotation','publication','progress','interruption','aggregate','resolver','configuration','wire-12000','wire-largest','wire-too-long','first-key-checks','reload-key','reload-control','keyless-collection','reload-progress','task-history','session-history','purchase-history','command-history'].includes(name)) throw Error('unknown page case');
+if (![...layoutCases,...creditCases,...resumeCases,'first-contact','resume-envelopes','approval-refusal','goal-span','job-span','future-revision','metadata-key','mismatched-terminal','first-key','rotation','publication','progress','interruption','aggregate','resolver','configuration','wire-12000','wire-largest','wire-too-long','first-key-checks','reload-key','reload-control','keyless-collection','reload-progress','task-history','session-history','purchase-history','command-history'].includes(name)) throw Error('unknown page case');
 const keyless=['goal-span','job-span','first-key','first-key-checks','reload-key','reload-control','keyless-collection','reload-progress','mismatched-terminal'].includes(name);
-const fixtureArgs = localReproduction ? ['poc-fixtures', 'reopen'] : ['poc-fixtures'];
+const firstBoot = firstContact ? await firstBootFixture(process.env.FARSEED_CERT_SSHD_IMAGE) : null;
+const fixtureArgs = firstBoot ? ['poc-fixtures','purchase','--machine-ssh',firstBoot.address]
+ : localReproduction ? ['poc-fixtures', 'reopen'] : ['poc-fixtures'];
 const fixture = spawn(process.env.TAU_POC_TRACER ?? 'target/debug/tracer', fixtureArgs, {stdio:['pipe','pipe','inherit']});
 const lines = createInterface({input:fixture.stdout});
 const responses = [], pending = [];
@@ -527,6 +531,13 @@ const inferenceEndpoint = realResume ? info.inference : 'https://127.0.0.1:9/v1/
 const injection = `
 import * as fixtureApi from './pkg/tau_web.js';
 const fixtureHolds=new Map();
+let firstContactSocket;
+if (${firstContact}) {
+  const OriginalWebSocket = globalThis.WebSocket;
+  globalThis.WebSocket = class extends OriginalWebSocket {
+    constructor(...args) { super(...args); firstContactSocket=this; }
+  };
+}
 globalThis.fixtureCreditRelease=name=>fixtureHolds.get(name)?.release();
 let fixtureCommand='true', fixtureCalls=0, fixtureCommands=['true'];
 const fixturePoint=async name=>{const held=fixtureHolds.get(name);if(held){postMessage({fixture_point:name});await held.promise;}};
@@ -562,6 +573,33 @@ const productionMessage=onmessage;
 onmessage=async event=>{
  const value=event.data?.request?.fixture;
  if(!value){const result=await productionMessage(event);if(event.data?.request?.poc_bind)postMessage({fixture_start_complete:true});if(event.data?.request?.credit_request)postMessage({fixture_credit_complete:event.data.request.credit_request.action});if(event.data?.request?.unlock)postMessage({fixture_unlock_complete:true});if(event.data?.request?.lifecycle)postMessage({fixture_lifecycle_complete:event.data.request.lifecycle});if(event.data?.request?.task||event.data?.request?.goal_accept||event.data?.request?.requirements_answer)postMessage({fixture_action_complete:true,fixture_action:event.data.request.task?.action??(event.data.request.requirements_answer?'requirements':'goal')});return result;}
+ if(value.first_contact && ${firstContact}) {
+  const {operation,data,id}=value.first_contact;
+  let valueOut;
+  try {
+   switch (operation) {
+    case 'prepare': valueOut={relayKey:await fixtureApi.test_first_contact_prepare()}; break;
+    case 'refusals': valueOut=JSON.parse(await fixtureApi.test_first_contact_refusals()); break;
+    case 'run': valueOut=JSON.parse(await fixtureApi.test_first_contact_run(data)); break;
+    case 'state': valueOut=JSON.parse(await fixtureApi.test_first_contact_state(data)); break;
+    case 'probe': valueOut=JSON.parse(await fixtureApi.poc_probe('machine-a')); break;
+    case 'drop': firstContactSocket.close(); valueOut={closed:true}; break;
+    case 'ordinary': {
+     const target={machine:'machine-a',relay:data,profile:'v1',host:'192.0.2.10',port:22,user:'root',elevation:'none',pin:''};
+     const typed=JSON.parse(await fixtureApi.run_command(JSON.stringify({machine:target.machine,relay:data,host:target.host,port:22,user:'root',command:'true'})));
+     const bind=JSON.parse(await fixtureApi.poc_bind(target.machine));
+     const start=JSON.parse(await fixtureApi.poc_bind(target.machine,JSON.stringify({machine:target.machine,goal:'Prepare the server',document_source:null})));
+     const enroll=JSON.parse(await fixtureApi.poc_enroll(JSON.stringify({target,approve_existing:true,approve_maintained_access:true})));
+     let utility=false;
+     try { const probe=JSON.parse(await fixtureApi.poc_probe(target.machine)); utility=!probe.reading && !probe.vitals; } catch { utility=true; }
+     valueOut={typed:!!typed.outcome?.refused,bind:!!bind.error,start:!!start.error,enroll:!!enroll.error,utility};
+     break;
+    }
+   }
+  } catch (error) { valueOut={fixtureError:String(error)}; }
+  postMessage({fixture_first_contact:{id,value:valueOut}});
+  return;
+ }
  if(value.append_credit_probe){postMessage({fixture_credit_probe:JSON.parse(await fixtureApi.test_credit_append_probe(value.append_credit_probe))});return;}
  if(value.publish){const report=JSON.parse(await fixtureApi.open());report.goal_outcome={session:value.publish,outcome:{done:true}};await fixtureApi.publish_report(fixtureApi.publication_generation(),value.publish,JSON.stringify(report));return;}
  if(value.approval_neighbor){const report=await fixtureApi.test_approval_neighbor();await fixtureApi.publish_report(fixtureApi.publication_generation(),'',report);postMessage({fixture_neighbor:true});return;}
@@ -599,7 +637,10 @@ onmessage=async event=>{
 // Only the loopback fixture response is instrumented; the shipped page/worker stay intact.
 const server=createServer(async(req,res)=>{
  try {
-  if (localReproduction && serveLocalLink(req, res)) return;
+  if (firstBoot && req.method === 'POST' && req.url === '/fixture-first-boot') {
+   await firstBoot.create(req,res);return;
+  }
+  if ((localReproduction || firstContact) && serveLocalLink(req, res)) return;
   const requestUrl=new URL(req.url,'http://fixture.invalid');
   if(requestUrl.pathname.endsWith('/poc-defaults.json'))credit.state.defaultsPaths.push(requestUrl.pathname);
   if(name==='credit-defaults-directory'&&!requestUrl.pathname.startsWith('/nested/')){res.writeHead(404).end();return;}
@@ -618,7 +659,7 @@ const server=createServer(async(req,res)=>{
   if(name.startsWith('edge-'))console.log(JSON.stringify({artifact:file,sha256:createHash('sha256').update(data).digest('hex')}));
   if(file==='index.html'){
    data=data.toString().replace(/<meta http-equiv="Content-Security-Policy"[^>]*>\n/,'');
-   if (localReproduction) data = banner(data);
+   if (localReproduction || firstContact) data = banner(data);
   }
   if(file==='worker.js') {
    if(name==='credit-key-history'){
@@ -653,7 +694,7 @@ try{
  profile=await mkdtemp(join(process.env.TMPDIR,'poc-page-'));
  server.listen(0,'127.0.0.1');await once(server,'listening');
  if (localReproduction) console.log('Fixture listeners '+JSON.stringify(fixtureAddresses(info,`http://127.0.0.1:${server.address().port}`)));
- browser=spawn(process.env.CHROME,['--headless','--no-sandbox','--disable-gpu','--disable-background-networking','--disable-component-update','--disable-sync','--disable-default-apps','--no-first-run','--remote-debugging-port=0','--ignore-certificate-errors-spki-list='+info.spki,...(localReproduction?localBrowserFlags(server.address().port):[]),'--user-data-dir='+profile,'about:blank'],{stdio:['ignore','ignore','pipe'],...(localReproduction ? localBrowserDirectory(profile) : {})});
+ browser=spawn(process.env.CHROME,['--headless','--no-sandbox','--disable-gpu','--disable-background-networking','--disable-component-update','--disable-sync','--disable-default-apps','--no-first-run','--remote-debugging-port=0','--ignore-certificate-errors-spki-list='+info.spki,...(localReproduction||firstContact?localBrowserFlags(server.address().port):[]),'--user-data-dir='+profile,'about:blank'],{stdio:['ignore','ignore','pipe'],...(localReproduction || firstContact ? localBrowserDirectory(profile) : {})});
  const endpoint=await new Promise((resolve,reject)=>{let text='';browser.stderr.on('data',chunk=>{text=(text+chunk).slice(-8192);const match=text.match(/DevTools listening on (ws:\/\/[^\s]+)/);if(match)resolve(match[1]);});browser.once('exit',code=>reject(Error(localReproduction ? `fixture browser exited (${code}): ${text.trim()}` : 'browser exited')));});
  if (localReproduction) console.log('Browser control listener '+new URL(endpoint).origin);
  socket=new WebSocket(endpoint);await once(socket,'open');let sequence=0;const calls=new Map();
@@ -684,7 +725,10 @@ try{
  const release=async name=>message({fixture:{release:name}});
  const configure=async (key,model='model-a')=>{await invoke((key,endpoint,model)=>{for(const [id,value]of [['endpoint',endpoint],['model',model],['key',key]])document.querySelector('#tau-poc-'+id).value=value;document.querySelector('#tau-poc-inference-form').requestSubmit();},key,inferenceEndpoint,model);};
  const check=(ok,label)=>{if(!ok)throw Error(label);console.log(JSON.stringify({case:name,check:label}));};
- if(creditCase){
+ if(firstContact){
+  await firstContactProof({info,call,sessionId,evaluate,invoke,wait,click,message,hold,point,release,configure,check,control,pageOrigin:`http://127.0.0.1:${server.address().port}`},firstBoot);
+  await evaluate('fixtureWorkers.at(-1).terminate()');await closeBrowser(browser,()=>call('Browser.close'));
+ } else if(creditCase){
   const proof = name === 'credit-key-history' ? creditKeyHistoryProof : creditProof;
   try { await proof({name,info,inferenceEndpoint,call,sessionId,evaluate,workerEvaluate,invoke,wait,click,message,hold,point,release,configure,check,control,credit,pageOrigin:`http://127.0.0.1:${server.address().port}`}); }
   catch(error){console.error(JSON.stringify({last:await evaluate('(()=>{const r=fixtureReports.at(-1);return {tasks:r?.tasks,error:r?.store_error,credit_error:r?.credit_error,lifecycle:r?.lifecycle_state,sessions:r?.sessions?.map(s=>({identity:s.identity,state:s.session_state,pending:s.pending_requirements}))};})()'),counts:{mints:credit.state.mintCalls,deletes:credit.state.deletes.length},fixture:await control({inspect:true})}));throw error;}
@@ -1183,6 +1227,6 @@ await wait(`document.querySelector('[data-requirements-decision="approve"]')`);
   await new Promise(resolve=>server.close(resolve));
   if(profile)await rm(profile,{recursive:true,maxRetries:10,retryDelay:50});
   await stopFixture(fixture);
- } finally {clearTimeout(watchdog);}
+ } finally {firstBoot?.close();clearTimeout(watchdog);}
 }
 if(localReproduction)requireFixtureExit(fixture);

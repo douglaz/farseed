@@ -306,7 +306,7 @@ export const table = [
 export const refusalVariants = {
   SignatureLowering: 'needs-approval', NoPin: 'keys-missing', NoEntry: 'session-ended', Unbound: 'session-ended',
   Provenance: 'session-ended', NoCredentials: 'keys-missing', Relay: 'by relay reason', HostKey: 'host-key',
-  HostIntroduction: 'new-server-identity', ResetLanded: 'server-restarted',
+  HostIntroduction: 'new-server-identity', CertificateRemovalPending: 'by failure', ResetLanded: 'server-restarted',
   Journal: 'vault-busy', Disposition: 'needs-approval', Barrier: 'needs-approval', Held: 'needs-approval',
   LaunchTooLong: 'too-long', Unresolved: 'outcome-unknown', Historical: 'outcome-unknown',
   Failed: 'by failure', Transport: 'by failure',

@@ -8,6 +8,17 @@ import sys
 import time
 
 variant = sys.argv[1]
+staged = variant == "staged"
+
+
+def wait_for(path):
+    for _ in range(1200):
+        if Path(path).exists():
+            return
+        time.sleep(0.1)
+    sys.exit("first boot fixture timed out")
+
+
 data = sys.stdin.read()
 assert data.startswith("#cloud-config\n")
 config = json.loads(data.removeprefix("#cloud-config\n"))
@@ -35,12 +46,28 @@ for item in config["write_files"]:
     if variant in {"signer", "user", "principal", "critical", "ecdsa"}:
         shutil.copy2(path, "/run/test-authority")
 shim = Path("/usr/local/bin/systemctl")
-shim.write_text("#!/bin/sh\nif test -s /run/sshd.pid; then kill -HUP \"$(cat /run/sshd.pid)\"; fi\n")
+shim.write_text('''#!/bin/sh
+if [ "$1" = try-reload-or-restart ]; then
+    test ! -e /run/fail-removal || exit 1
+    if [ -e /run/hold-removal ]; then
+        touch /run/removing
+        while [ -e /run/hold-removal ]; do sleep 0.1; done
+    fi
+fi
+if test -s /run/sshd.pid; then kill -HUP "$(cat /run/sshd.pid)"; fi
+''')
 shim.chmod(0o755)
-for command in config["runcmd"]:
-    subprocess.run(command, check=True)
-assert not (instance / "user-data.txt").exists()
-assert all(not Path(item["path"]).exists() for item in config["write_files"])
+
+
+def certify():
+    for command in config["runcmd"]:
+        subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    assert not (instance / "user-data.txt").exists()
+    assert all(not Path(item["path"]).exists() for item in config["write_files"])
+
+
+if not staged:
+    certify()
 
 dropin = Path("/etc/ssh/sshd_config.d/90-farseed-host-certificate.conf")
 host = Path("/etc/ssh/ssh_host_ed25519_key")
@@ -71,8 +98,12 @@ elif variant in {"signer", "user", "principal", "critical", "ecdsa"}:
 Path("/etc/ssh/sshd_config").write_text(
     f"Include /etc/ssh/sshd_config.d/90-farseed-host-certificate.conf\nHostKey {host}\n"
     "PermitRootLogin prohibit-password\nPasswordAuthentication no\nLogLevel VERBOSE\n"
-    "PidFile /run/sshd.pid\n"
+    "PidFile /run/sshd.pid\n" + (f"ListenAddress 127.0.0.1:{int(sys.argv[2])}\n" if staged else "")
 )
+if staged:
+    dropin.unlink(missing_ok=True)
+    Path("/run/sshd").mkdir(exist_ok=True)
+    wait_for("/run/listen")
 process = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e"], stdin=subprocess.DEVNULL,
                            stdout=subprocess.DEVNULL, stderr=open("/run/sshd-fixture.log", "w"),
                            start_new_session=True)
@@ -84,3 +115,18 @@ for _ in range(100):
     time.sleep(0.02)
 else:
     sys.exit("sshd did not start")
+if staged:
+    wait_for("/run/wrong-cert")
+    other = "/run/other-authority"
+    subprocess.run(["ssh-keygen", "-q", "-N", "", "-t", "ed25519", "-f", other], check=True)
+    args = config["runcmd"][0]
+    until = datetime.datetime.fromtimestamp(int(args[-1]), datetime.timezone.utc).strftime("%Y%m%d%H%M%SZ")
+    subprocess.run(["ssh-keygen", "-q", "-h", "-s", other, "-I", "fixture", "-n", args[-2],
+                    "-V", f"19700101000001Z:{until}", f"{host}.pub"], check=True)
+    dropin.write_text(f"HostCertificate {host}-cert.pub\n")
+    process.send_signal(1)
+    Path("/run/wrong-ready").touch()
+    wait_for("/run/certify")
+    certify()
+    Path("/run/certified-ready").touch()
+    sys.exit(process.wait())

@@ -297,7 +297,6 @@ fn saved_endpoint(record: &TargetRecord) -> Target {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 pub(crate) fn certificate_endpoint<S: crate::store::Storage>(
     store: &crate::store::Store<S>,
     record: &TargetRecord,

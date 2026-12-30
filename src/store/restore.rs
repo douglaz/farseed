@@ -258,6 +258,39 @@ fn checked(seed: &Seed, signed: Signed) -> Result<Restorable, String> {
 }
 
 impl<S: Storage> Store<S> {
+    #[cfg(all(target_arch = "wasm32", feature = "tracer"))]
+    pub(super) fn test_unpinned_restore(
+        &self,
+        endpoint: TargetRecord,
+        index: u32,
+    ) -> Result<bool, String> {
+        let seed = self.seed().ok_or(INCONSISTENT)?;
+        let server = Server {
+            machine: endpoint.machine,
+            relay: endpoint.relay,
+            profile: endpoint.profile,
+            host: endpoint.host,
+            port: endpoint.port,
+            user: endpoint.user,
+            elevation: endpoint.elevation,
+            pin: endpoint.pin,
+            allocation_index: index,
+            audience: ClassAnswer::NotSure,
+            state: ServerState::Active,
+            host_pins: None,
+        };
+        let code = encode(
+            seed,
+            Body {
+                version: VERSION,
+                seed_id: seed.id(),
+                allocation: self.allocation().export(),
+                servers: vec![server],
+            },
+        );
+        Ok(checked(seed, decode(&code)?).is_err() && listed_servers(&code).is_err())
+    }
+
     /// The server list of this vault: its code, and the servers it lists by name. Nothing a held
     /// credential matches leaves in it.
     pub fn server_list(&self) -> Result<Value, String> {
