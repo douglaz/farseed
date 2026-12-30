@@ -390,6 +390,7 @@ pub(crate) enum Event {
     Procurement(provisioning::Record),
     Provisiond(provisiond::Record),
     ProvisiondAccount(provisiond::BalanceAccount),
+    ProvisiondBalanceObserved(provisiond::BalanceObserved),
     ProvisiondMint(provisiond::Mint),
     ProvisiondRecoverySaved(String),
     ProvisiondPurchase(provisiond::Journey),
@@ -596,6 +597,8 @@ pub struct Store<S> {
     restored_targets: std::collections::BTreeSet<String>,
     procurement: Option<provisioning::Purchase>,
     balance_accounts: Vec<provisiond::BalanceAccount>,
+    provisiond_balance_states:
+        std::collections::BTreeMap<(String, String), provisiond::BalanceState>,
     provisiond_mints: std::collections::BTreeMap<String, provisiond::Mint>,
     provisiond_purchases: std::collections::BTreeMap<String, provisiond::Purchase>,
     provisiond_latest_deposits: std::collections::BTreeMap<String, String>,
@@ -828,6 +831,7 @@ impl<S: Storage> Store<S> {
             paid_pass: Default::default(),
             restored_targets: Default::default(),
             procurement: None,
+            provisiond_balance_states: Default::default(),
             balance_accounts: Vec::new(),
             provisiond_mints: Default::default(),
             provisiond_purchases: Default::default(),
@@ -2420,6 +2424,9 @@ impl<S: Storage> Store<S> {
                     self.replay_provisiond_recovery_saved(origin)?
                 }
                 (_, Event::ProvisiondMint(mint)) => self.replay_provisiond_mint(mint)?,
+                (_, Event::ProvisiondBalanceObserved(observation)) => {
+                    self.replay_provisiond_balance(observation)?
+                }
                 (_, Event::ProvisiondAccount(account)) => self.replay_balance_account(account)?,
                 (_, Event::ProvisiondPurchase(change)) => {
                     self.replay_provisiond_journey(number, change)?

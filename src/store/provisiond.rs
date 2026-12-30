@@ -321,6 +321,19 @@ impl Enrollment {
         pending.take().ok_or_else(|| REFUSED.into())
     }
 
+    pub(crate) fn for_request(&self, origin: &str, id: &str) -> bool {
+        self.id == id && self.account.origin == origin
+    }
+
+    pub(crate) async fn offers(
+        &self,
+        transport: &mut impl provisiond::Transport,
+        provider: String,
+        now_ms: u64,
+    ) -> Result<Value, String> {
+        read_account(transport, &self.account, &Read::Offers { provider }, now_ms).await
+    }
+
     pub(crate) fn show_recovery(&mut self) -> Option<Zeroizing<String>> {
         self.recovery
             .take()
@@ -385,6 +398,25 @@ fn valid_binding(binding: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum BalanceState {
+    Credited,
+    Closed,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BalanceObserved {
+    origin: String,
+    scope: String,
+    state: BalanceState,
+}
+
+pub(crate) const INVITATION_REFUSED: &str = "invitation_refused";
+pub(crate) const ENROLMENT_UNKNOWN: &str = "enrolment_unknown";
+pub(crate) const RECOVERY_REJECTED: &str = "recovery_rejected";
+
 impl<S: Storage> Store<S> {
     fn check_balance_account(&self, account: &BalanceAccount) -> Result<(), String> {
         if provider_origin(&account.origin).as_ref() != Ok(&account.origin)
@@ -402,11 +434,19 @@ impl<S: Storage> Store<S> {
                     mint.already_replaced || mint.binding != account.recovery_binding
                 })
             || self.balance_account(&account.origin).is_some_and(|prior| {
-                prior.scope != account.scope
-                    || prior.tenant != account.tenant
-                    || prior.recovery_binding != account.recovery_binding
-                    || prior.recovery_saved != account.recovery_saved
-                    || prior.generation >= account.generation
+                if prior.scope != account.scope {
+                    !self.is_closed(prior)
+                        || account.generation != 0
+                        || self
+                            .balance_accounts
+                            .iter()
+                            .any(|old| old.origin == account.origin && old.scope == account.scope)
+                } else {
+                    prior.tenant != account.tenant
+                        || prior.recovery_binding != account.recovery_binding
+                        || prior.recovery_saved != account.recovery_saved
+                        || prior.generation >= account.generation
+                }
             })
         {
             return Err(REFUSED.into());
@@ -420,6 +460,10 @@ impl<S: Storage> Store<S> {
     ) -> Result<(), String> {
         self.check_balance_account(account)?;
         self.provisiond_mints.remove(&account.origin);
+        let scope = (account.origin.clone(), account.scope.clone());
+        if self.provisiond_balance_states.get(&scope) == Some(&BalanceState::Closed) {
+            self.provisiond_balance_states.remove(&scope);
+        }
         self.balance_accounts.push(BalanceAccount {
             origin: account.origin.clone(),
             scope: account.scope.clone(),
@@ -438,6 +482,98 @@ impl<S: Storage> Store<S> {
             .iter()
             .rev()
             .find(|account| account.origin == origin)
+    }
+
+    fn is_closed(&self, account: &BalanceAccount) -> bool {
+        self.provisiond_balance_states
+            .get(&(account.origin.clone(), account.scope.clone()))
+            == Some(&BalanceState::Closed)
+    }
+
+    fn account_has_order(&self, account: &BalanceAccount) -> bool {
+        self.provisiond_attempts.values().any(|a| {
+            a.intent.origin == account.origin
+                && a.intent.tenant == account.scope
+                && a.intent.mutation == provisiond::Mutation::Create
+                && a.accepted.is_some()
+        }) || self.provisiond_has_machine(account)
+    }
+
+    fn account_had_invoice(&self, account: &BalanceAccount) -> bool {
+        self.provisiond_attempts.values().any(|a| {
+            a.intent.origin == account.origin
+                && a.intent.tenant == account.scope
+                && a.intent.mutation == provisiond::Mutation::Deposit
+                && a.accepted.is_some()
+        })
+    }
+
+    fn known_credit(&self, account: &BalanceAccount) -> bool {
+        self.provisiond_balance_states
+            .get(&(account.origin.clone(), account.scope.clone()))
+            == Some(&BalanceState::Credited)
+    }
+
+    fn closed_view(&self, account: &BalanceAccount) -> Value {
+        json!({"phase":"closed","invoice_issued":self.account_had_invoice(account)})
+    }
+
+    pub(super) fn replay_provisiond_balance(
+        &mut self,
+        observation: &BalanceObserved,
+    ) -> Result<(), String> {
+        let account = self
+            .balance_account(&observation.origin)
+            .filter(|account| account.scope == observation.scope)
+            .ok_or(REFUSED)?;
+        if observation.state == BalanceState::Closed
+            && (self.known_credit(account) || self.account_has_order(account))
+        {
+            return Err(REFUSED.into());
+        }
+        self.provisiond_balance_states.insert(
+            (observation.origin.clone(), observation.scope.clone()),
+            observation.state,
+        );
+        Ok(())
+    }
+
+    async fn provisiond_credential_rejected(
+        &mut self,
+        origin: &str,
+        scope: &str,
+    ) -> Result<Value, String> {
+        if let Some(account) = self.balance_account(origin)
+            && account.scope == scope
+            && !self.known_credit(account)
+            && !self.account_has_order(account)
+        {
+            let view = self.closed_view(account);
+            if !self.is_closed(account) {
+                self.observe_balance(origin, scope.into(), BalanceState::Closed)
+                    .await?;
+            }
+            return Ok(view);
+        }
+        Ok(json!({"phase":"credential_rejected"}))
+    }
+
+    async fn observe_balance(
+        &mut self,
+        origin: &str,
+        scope: String,
+        state: BalanceState,
+    ) -> Result<(), String> {
+        let event = Event::ProvisiondBalanceObserved(BalanceObserved {
+            origin: origin.into(),
+            scope,
+            state,
+        });
+        self.commit(&event).await?;
+        let Event::ProvisiondBalanceObserved(ref observation) = event else {
+            unreachable!()
+        };
+        self.replay_provisiond_balance(observation)
     }
 
     fn spending_account(&self, origin: &str) -> Result<&BalanceAccount, String> {
@@ -508,10 +644,13 @@ impl<S: Storage> Store<S> {
         transport: &mut impl provisiond::Transport,
         origin: &str,
         invitation: &str,
+        replace_closed: bool,
     ) -> Result<Enrollment, String> {
         self.procurement_ready()?;
         let origin = provider_origin(origin)?;
-        if self.balance_account(&origin).is_some()
+        if self
+            .balance_account(&origin)
+            .is_some_and(|account| !replace_closed || !self.is_closed(account))
             || self.provisiond_mints.contains_key(&origin)
             || invitation.is_empty()
             || invitation.len() > 256
@@ -535,9 +674,22 @@ impl<S: Storage> Store<S> {
             r#"{{"admission_token":{},"invitation_code":{}}}"#,
             *admission, *invite
         ));
-        let reply = transport.exchange(&origin,"/v1/enrol",Some(&body),None,None).await
-            .ok_or("Enrolment answer unavailable. Enrol again with a new admission token and the same invitation.")?;
-        let enrolled: Enrolled = secret_reply(&reply).ok_or("Enrolment was not confirmed. Enrol again with a new admission token and the same invitation.")?;
+        let reply = transport
+            .exchange(&origin, "/v1/enrol", Some(&body), None, None)
+            .await
+            .ok_or(ENROLMENT_UNKNOWN)?;
+        if reply.status == 400
+            && provisiond::read_reply(&reply.body).is_some_and(|value| {
+                value["error"]["kind"] == "invalid_request"
+                    && matches!(
+                        value["error"]["details"]["reason"].as_str(),
+                        Some("invitation_required" | "invitation_not_valid")
+                    )
+            })
+        {
+            return Err(INVITATION_REFUSED.into());
+        }
+        let enrolled: Enrolled = secret_reply(&reply).ok_or(ENROLMENT_UNKNOWN)?;
         if !provisiond::safe_id(&enrolled.tenant_id) {
             return Err(REFUSED.into());
         }
@@ -598,7 +750,7 @@ impl<S: Storage> Store<S> {
     ) -> Result<(), String> {
         self.procurement_ready()?;
         let origin = provider_origin(origin)?;
-        let recovery = provisiond::RecoveryToken::parse(recovery).ok_or(REFUSED)?;
+        let recovery = provisiond::RecoveryToken::parse(recovery).ok_or(RECOVERY_REJECTED)?;
         let binding = recovery_binding(recovery.text());
         if self
             .balance_account(&origin)
@@ -645,6 +797,9 @@ impl<S: Storage> Store<S> {
             self.save_mint(mint).await?;
             return Err("This replacement already happened. Supply the recovery credential again to issue a new credential.".into());
         }
+        if reply.status == 401 {
+            return Err(RECOVERY_REJECTED.into());
+        }
         let restored: Restored = secret_reply(&reply).ok_or(REFUSED)?;
         let spending_token =
             provisiond::SpendingToken::parse(&restored.spending_token.0).ok_or(REFUSED)?;
@@ -668,58 +823,42 @@ impl<S: Storage> Store<S> {
     }
 
     pub(crate) async fn provisiond_read(
-        &self,
+        &mut self,
         transport: &mut impl provisiond::Transport,
         origin: &str,
         read: Read,
     ) -> Result<Value, String> {
+        self.provisiond_read_at(transport, origin, read, 0).await
+    }
+
+    pub(crate) async fn provisiond_read_at(
+        &mut self,
+        transport: &mut impl provisiond::Transport,
+        origin: &str,
+        read: Read,
+        now_ms: u64,
+    ) -> Result<Value, String> {
         self.procurement_ready()?;
         let account = self.spending_account(origin)?;
-        let reply = transport
-            .exchange(
-                origin,
-                &read.path().ok_or(REFUSED)?,
-                None,
-                Some(account.spending_token.text()),
-                None,
-            )
-            .await
-            .ok_or(REFUSED)?;
-        if reply.status == 403
-            && matches!(read, Read::Balance)
-            && let Some(response) = provisiond::read_reply(&reply.body)
-            && response["error"]["kind"] == "not_activated"
-            && let Some(minimum) =
-                provisiond::number(&response["error"]["details"]["activation_minimum_sats"])
-        {
-            return Ok(json!({"activation_minimum_sats":minimum}));
+        if self.is_closed(account) {
+            return Ok(self.closed_view(account));
         }
-        if matches!(read, Read::Operation { .. })
-            && let Some(kind) = match reply.status {
-                404 => Some("not_found"),
-                410 => Some("gone"),
-                _ => None,
-            }
-            && provisiond::read_reply(&reply.body)
-                .is_some_and(|value| value["error"]["kind"] == kind)
-        {
-            return Ok(json!({"gone":true}));
+        let mut value = read_account(transport, account, &read, now_ms).await?;
+        if value["phase"] == "credential_rejected" {
+            return self
+                .provisiond_credential_rejected(origin, &account.scope.clone())
+                .await;
         }
-        let mut value = if reply.status == 200 {
-            read.view(&provisiond::read_reply(&reply.body).ok_or(REFUSED)?)
-                .ok_or(REFUSED)?
-        } else if let Some(
-            reason @ (provisiond::Refusal::Suspended | provisiond::Refusal::Halted(_)),
-        ) = provisiond::read_refusal(
-            provisiond::Mutation::Create,
-            reply.status,
-            reply.retry_after.as_deref(),
-            &reply.body,
-        ) {
-            json!({"refused":reason})
-        } else {
-            return Err(REFUSED.into());
+        let credited = match read {
+            Read::Balance => provisiond::number(&value["balance_sats"]),
+            Read::Deposit { .. } => provisiond::number(&value["credited_sats"]),
+            _ => None,
         };
+        if credited.is_some_and(|sats| sats > 0) && !self.known_credit(account) {
+            self.observe_balance(origin, account.scope.clone(), BalanceState::Credited)
+                .await?;
+        }
+        let account = self.spending_account(origin)?;
         if let Read::Deposit { id } = read {
             let recorded = account.recovery_saved
                 && self
@@ -748,23 +887,78 @@ impl<S: Storage> Store<S> {
         Ok(value)
     }
 
-    async fn deposit_progress(
+    pub(crate) async fn provisiond_pending_offers(
         &self,
+        transport: &mut impl provisiond::Transport,
+        pending: &Enrollment,
+        provider: String,
+        now_ms: u64,
+    ) -> Result<Value, String> {
+        let offers = pending.offers(transport, provider, now_ms).await?;
+        safe_view(self, &offers)
+            .then_some(offers)
+            .ok_or_else(|| REFUSED.into())
+    }
+
+    pub(crate) fn provisiond_status(&self, origin: &str) -> Value {
+        let account = self.balance_account(origin);
+        let closed = account.is_some_and(|account| self.is_closed(account));
+        let latest = account.and_then(|account| {
+            let attempt = self
+                .provisiond_attempts
+                .get(self.provisiond_latest_deposits.get(origin)?)?;
+            (attempt.intent.tenant == account.scope).then_some(attempt)
+        });
+        let invoice = latest
+            .and_then(|attempt| attempt.accepted.as_ref())
+            .map(|deposit| {
+                json!({"id":deposit["id"],"expires_at":deposit["expires_at"],
+                "requested_sats":deposit["requested_sats"]})
+            });
+        let mut view = self.provisiond_purchase_status(origin);
+        if closed {
+            view["phase"] = json!("closed");
+        } else if latest.is_some()
+            && matches!(view["phase"].as_str(), Some("enrolled" | "approved"))
+        {
+            view["phase"] = json!("funding");
+        }
+        view["account"] = json!(account.is_some());
+        view["closed"] = json!(closed);
+        view["invoice_issued"] = json!(account.is_some_and(|a| self.account_had_invoice(a)));
+        view["recovery_confirmed"] = json!(account.is_some_and(|a| a.recovery_saved));
+        view["last_invoice"] = json!(invoice);
+        view
+    }
+
+    async fn deposit_progress(
+        &mut self,
         api: &mut impl provisiond::Transport,
         origin: &str,
         press: bool,
         initial: bool,
         now_ms: u64,
     ) -> Result<Option<Value>, String> {
-        let Some(key) = self.provisiond_latest_deposits.get(origin) else {
+        let account = self.spending_account(origin)?;
+        if self.is_closed(account) {
+            return Ok(Some(self.closed_view(account)));
+        }
+        let Some(prior) = self
+            .provisiond_latest_deposits
+            .get(origin)
+            .and_then(|key| self.provisiond_attempts.get(key))
+            .filter(|attempt| attempt.intent.tenant == account.scope)
+        else {
             return Ok(None);
         };
-        let prior = self.provisiond_attempts.get(key).ok_or(REFUSED)?;
         if let Some(accepted) = &prior.accepted {
             let id = provisiond::id(&accepted["id"]).ok_or(REFUSED)?.into();
             let fresh = self
-                .provisiond_read(api, origin, Read::Deposit { id })
+                .provisiond_read_at(api, origin, Read::Deposit { id }, now_ms)
                 .await?;
+            if fresh.get("phase").is_some() || fresh.get("refused").is_some() {
+                return Ok(Some(fresh));
+            }
             let credited = provisiond::number(&fresh["credited_sats"]);
             if (press && fresh["expired"] == true && credited == Some(0))
                 || (initial && credited.is_some_and(|amount| amount > 0))
@@ -846,6 +1040,11 @@ impl<S: Storage> Store<S> {
             .ok_or(REFUSED)?;
         let intent = attempt.intent.clone();
         let transmission = attempt.transmission;
+        if reply.status == 401 {
+            return self
+                .provisiond_credential_rejected(origin, &intent.tenant)
+                .await;
+        }
         if reply.status == 200
             && let Some(mut deposit) = provisiond::read_reply(&reply.body)
                 .and_then(|value| provisiond::deposit_view(&value, None))
@@ -862,9 +1061,12 @@ impl<S: Storage> Store<S> {
             && safe_view(self, &deposit)
         {
             let current = self
-                .provisiond_latest_deposits
-                .get(origin)
-                .is_some_and(|latest| latest == key);
+                .balance_account(origin)
+                .is_some_and(|a| a.scope == intent.tenant && !self.is_closed(a))
+                && self
+                    .provisiond_latest_deposits
+                    .get(origin)
+                    .is_some_and(|latest| latest == key);
             if !current {
                 deposit["lightning"]["invoice"] = Value::Null;
             }
@@ -912,6 +1114,9 @@ impl<S: Storage> Store<S> {
             now_ms,
         } = write;
         let account = self.spending_account(origin)?;
+        if self.is_closed(account) {
+            return Ok(self.closed_view(account));
+        }
         if mutation == provisiond::Mutation::Deposit && !account.recovery_saved {
             return Err(
                 "Confirm that you saved the recovery credential before opening a deposit.".into(),
@@ -962,6 +1167,11 @@ impl<S: Storage> Store<S> {
         else {
             return Ok(json!({"unknown":true}));
         };
+        if reply.status == 401 {
+            return self
+                .provisiond_credential_rejected(origin, &intent.tenant)
+                .await;
+        }
         if mutation == provisiond::Mutation::Deposit {
             return self
                 .provisiond_deposit_answer(origin, key, reply, now_ms)
@@ -1030,6 +1240,81 @@ impl<S: Storage> Store<S> {
     }
 }
 
+fn observed_now(now_ms: u64) -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    return (js_sys::Date::now() as u64).max(now_ms);
+    #[cfg(not(target_arch = "wasm32"))]
+    now_ms
+}
+
+async fn read_account(
+    transport: &mut impl provisiond::Transport,
+    account: &BalanceAccount,
+    read: &Read,
+    now_ms: u64,
+) -> Result<Value, String> {
+    let Some(reply) = transport
+        .exchange(
+            &account.origin,
+            &read.path().ok_or(REFUSED)?,
+            None,
+            Some(account.spending_token.text()),
+            None,
+        )
+        .await
+    else {
+        return Ok(json!({"phase":"no_network"}));
+    };
+    if reply.status == 401 {
+        return Ok(json!({"phase":"credential_rejected"}));
+    }
+    let now_ms = observed_now(now_ms);
+    if reply.status == 429 {
+        let delay = reply
+            .retry_after
+            .as_deref()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .and_then(|seconds| seconds.checked_mul(1000))
+            .filter(|ms| provisiond::number(&json!(ms)).is_some())
+            .or_else(|| {
+                provisiond::number(
+                    &provisiond::read_reply(&reply.body)?["error"]["details"]["retry_after_ms"],
+                )
+            });
+        return Ok(json!({"phase":"rate_limited","retry_after_ms":delay,
+                "retry_at_ms":delay.map(|delay| now_ms.saturating_add(delay))}));
+    }
+    let body = provisiond::read_reply(&reply.body).ok_or(REFUSED)?;
+    match reply.status {
+        200 => return read.view(&body).ok_or_else(|| REFUSED.into()),
+        403 if body["error"]["kind"] == "not_activated" => {
+            return Ok(json!({"phase":"not_activated","activation_minimum_sats":
+                provisiond::number(&body["error"]["details"]["activation_minimum_sats"])}));
+        }
+        404 | 410
+            if matches!(read, Read::Operation { .. })
+                && matches!(
+                    (reply.status, body["error"]["kind"].as_str()),
+                    (404, Some("not_found")) | (410, Some("gone"))
+                ) =>
+        {
+            return Ok(json!({"gone":true}));
+        }
+        _ => {}
+    }
+    if let Some(reason @ (provisiond::Refusal::Suspended | provisiond::Refusal::Halted(_))) =
+        provisiond::read_refusal(
+            provisiond::Mutation::Create,
+            reply.status,
+            reply.retry_after.as_deref(),
+            &reply.body,
+        )
+    {
+        return Ok(json!({"refused":reason}));
+    }
+    Err(REFUSED.into())
+}
+
 struct Write<'a> {
     origin: &'a str,
     key: &'a str,
@@ -1075,7 +1360,7 @@ fn safe_view<S: Storage>(store: &Store<S>, value: &Value) -> bool {
 mod tests;
 
 impl<S: Storage> Store<S> {
-    /// Pending enrolments cannot read the catalogue. This separate press activates a balance.
+    /// A separate press opens an activation deposit when the provider gates its catalogue.
     pub(crate) async fn provisiond_activate(
         &mut self,
         api: &mut impl provisiond::Transport,
@@ -1090,10 +1375,13 @@ impl<S: Storage> Store<S> {
         {
             return Ok(view);
         }
-        let balance = self.provisiond_read(api, origin, Read::Balance).await?;
+        let balance = self
+            .provisiond_read_at(api, origin, Read::Balance, now_ms)
+            .await?;
         let Some(minimum) = provisiond::number(&balance["activation_minimum_sats"]) else {
             return Ok(balance);
         };
+        let amount = if amount == 0 { minimum } else { amount };
         if provisiond::number(&json!(amount)).is_none_or(|n| n == 0 || n < minimum) {
             return Ok(balance);
         }

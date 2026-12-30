@@ -366,8 +366,7 @@ pub(crate) fn offers_view(value: &Value, provider: &str) -> Option<Value> {
             Some(a @ ("x86_64" | "aarch64")) => Some(a),
             _ => None,
         };
-        out.push(
-            json!({"id":offer_id,"name":name,"regions":regions,"provider_account":provider,
+        let mut view = json!({"id":offer_id,"name":name,"regions":regions,"provider_account":provider,
             "image":optional(&offer["image"], |v| v.as_str().filter(|s| label(s)))?,
             "architecture":architecture,"currency":currency,
             "recurring_price":{"amount_sats":number(&price["amount_sats"])?,"period":period},
@@ -377,10 +376,43 @@ pub(crate) fn offers_view(value: &Value, provider: &str) -> Option<Value> {
             "min_runway_seconds":number(&offer["min_runway_seconds"])?,
             "traffic_bound":optional(&offer["traffic_bound"], |v| number(&v["limit_bytes"]))?
                 .map(|limit| json!({"limit_bytes":limit})),
-            "sold_out":offer["sold_out"] == true}),
-        );
+            "sold_out":offer["sold_out"] == true});
+        if let Some(size) = offer["size"].as_object() {
+            view["size"] = json!({
+                "cpus": number(&size["cpus"]), "cpus_shared": size.get("cpus_shared").and_then(Value::as_bool),
+                "memory_gb": number(&size["memory_gb"]), "disk_gb": number(&size["disk_gb"])
+            });
+        } else if offer.get("size") == Some(&Value::Null) {
+            view["size"] = Value::Null;
+        }
+        out.push(view);
     }
     Some(json!({"offers":out}))
+}
+
+/// Catalogue prices are estimates. The provider enforces the order's explicit cap.
+pub(crate) fn quote(offer: &Value, seconds: u64, headroom_sats: u64) -> Option<Value> {
+    if number(&json!(seconds))? < number(&offer["min_runway_seconds"])? {
+        return None;
+    }
+    let unit = match offer["recurring_price"]["period"].as_str()? {
+        "hour" => 3600,
+        "month" => number(&offer["billing_unit_seconds"])?,
+        _ => return None,
+    };
+    let duration = seconds.checked_add(number(&offer["min_runway_seconds"])?)?;
+    let rate = number(&offer["recurring_price"]["amount_sats"])?;
+    if unit == 0 {
+        return None;
+    }
+    let usage =
+        u64::try_from((u128::from(duration) * u128::from(rate)).div_ceil(u128::from(unit))).ok()?;
+    let expected = usage
+        .checked_add(number(&offer["setup_fee_sats"])?)?
+        .checked_add(number(&offer["first_unit_sats"])?)?;
+    let maximum = expected.checked_add(headroom_sats)?;
+    (bounded(maximum) && maximum > 0)
+        .then(|| json!({"expected_sats":expected,"maximum_sats":maximum}))
 }
 
 pub(crate) fn operation_view(

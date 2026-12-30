@@ -37,6 +37,7 @@ fn version_of(event: &Event) -> u64 {
         Event::HostCertificate(_)
             | Event::Provisiond(_)
             | Event::ProvisiondAccount(_)
+            | Event::ProvisiondBalanceObserved(_)
             | Event::ProvisiondMint(_)
             | Event::ProvisiondRecoverySaved(_)
             | Event::ProvisiondPurchase(_)

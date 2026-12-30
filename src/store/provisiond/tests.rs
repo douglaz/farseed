@@ -111,7 +111,8 @@ fn provisiond_enrollment_keeps_only_confirmed_spending_custody() {
         200,
         json!({"tenant_id":TENANT,"spending_token":spending,"recovery_credential":recovery}),
     );
-    let mut pending = block_on(store.provisiond_enrol(&mut api, ORIGIN, "invitation")).unwrap();
+    let mut pending =
+        block_on(store.provisiond_enrol(&mut api, ORIGIN, "invitation", false)).unwrap();
     assert_eq!(store.storage.files(), files);
     assert!(reopen(&store).balance_account(ORIGIN).is_none());
     assert_eq!(
@@ -134,7 +135,8 @@ fn provisiond_enrollment_keeps_only_confirmed_spending_custody() {
         200,
         json!({"tenant_id":TENANT,"spending_token":spending,"recovery_credential":recovery}),
     );
-    let mut successor = block_on(store.provisiond_enrol(&mut api, ORIGIN, "invitation")).unwrap();
+    let mut successor =
+        block_on(store.provisiond_enrol(&mut api, ORIGIN, "invitation", false)).unwrap();
     successor.show_recovery().unwrap();
     let mut pending_slot = Some(successor);
     assert!(Enrollment::take_confirmed(&mut pending_slot, ORIGIN, &stale).is_err());
@@ -196,22 +198,22 @@ fn approve(store: &mut Store<MemoryStorage>, api: &mut Script, machine: &str) {
 
 fn approve_up_to(store: &mut Store<MemoryStorage>, api: &mut Script, machine: &str, cap: u64) {
     api.reply(200, json!({"offers":[offer()]}));
-    block_on(store.provisiond_approve(
-        api,
-        ORIGIN,
-        Approval {
-            offer: offer(),
-            machine: machine.into(),
-            relay: "wss://relay.example.invalid/".into(),
-            user: "root".into(),
-            region: "reg".into(),
-            runway_seconds: 120,
-            max_commitment_sats: cap,
-            acknowledge_purchase: true,
-            approve_maintained_access: true,
-        },
-    ))
-    .unwrap();
+    balance(api, 0);
+    block_on(store.provisiond_approve(api, ORIGIN, approval(machine, cap))).unwrap();
+}
+
+fn approval(machine: &str, cap: u64) -> Approval {
+    Approval {
+        offer: offer(),
+        machine: machine.into(),
+        relay: "wss://relay.example.invalid/".into(),
+        user: "root".into(),
+        region: "reg".into(),
+        runway_seconds: 120,
+        max_commitment_sats: cap,
+        acknowledge_purchase: true,
+        approve_maintained_access: true,
+    }
 }
 
 fn account(store: &mut Store<MemoryStorage>) {
@@ -338,7 +340,10 @@ fn provisiond_purchase_replaces_a_lost_deposit_after_reload_and_keeps_its_late_a
     assert!(store.provisiond_attempts.contains_key(key));
     api.reply(200, json!({"operations":[],"next_cursor":null}));
     api.reply(200, json!({"machines":[],"next_cursor":null}));
-    assert_eq!(advance(&mut store, &mut api, false)["unknown"], true);
+    assert_eq!(
+        advance(&mut store, &mut api, false)["phase"],
+        "order_not_found"
+    );
     assert_eq!(api.requests.last().unwrap().0, "/v1/machines");
     assert!(api.requests.last().unwrap().1.is_none());
     api.reply(
@@ -736,6 +741,60 @@ fn provisiond_a_smaller_plan_does_not_offer_the_earlier_larger_invoice() {
 }
 
 #[test]
+fn provisiond_price_drift_and_stock_do_not_invalidate_purchase_approval() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    approve(&mut store, &mut api, "machine-a");
+
+    balance(&mut api, 800);
+    api.reply(200, json!({"offers":[]}));
+    let advance = |store: &mut Store<MemoryStorage>, api: &mut Script| {
+        block_on(store.provisiond_advance(api, &mut IntroductionStub, ORIGIN, false, false, 1000))
+            .unwrap()
+    };
+    assert_eq!(advance(&mut store, &mut api)["phase"], "not_on_sale");
+
+    let mut repriced = offer();
+    repriced["recurring_price"]["amount_sats"] = json!(500);
+    repriced["first_unit_sats"] = json!(500);
+    balance(&mut api, 800);
+    api.reply(200, json!({"offers":[repriced]}));
+    api.operation_status = Some("queued");
+    assert!(advance(&mut store, &mut api).get("accepted").is_some());
+    let body: Value =
+        serde_json::from_str(api.requests.last().unwrap().1.as_deref().unwrap()).unwrap();
+    assert_eq!(body["max_commitment_sats"], 800);
+}
+
+#[test]
+fn provisiond_first_purchase_deposit_covers_activation() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    let pending =
+        json!({"error":{"kind":"not_activated","details":{"activation_minimum_sats":1000}}});
+    api.reply(200, json!({"offers":[offer()]}));
+    api.reply(403, pending.clone());
+    let view =
+        block_on(store.provisiond_approve(&mut api, ORIGIN, approval("machine-a", 800))).unwrap();
+    assert_eq!(view["deposit_sats"], 1000);
+    api.reply(403, pending);
+    api.reply(200, deposit_amount(1000));
+    let view = block_on(store.provisiond_advance(
+        &mut api,
+        &mut IntroductionStub,
+        ORIGIN,
+        false,
+        false,
+        1000,
+    ))
+    .unwrap();
+    assert_eq!(view["deposit"]["requested_sats"], 1000);
+    assert_eq!(api.requests.last().unwrap().0, "/v1/deposits");
+}
+
+#[test]
 fn provisiond_checks_offer_terms_before_first_create() {
     let mut store = ready();
     account(&mut store);
@@ -843,4 +902,87 @@ fn provisiond_recovers_a_create_by_unique_mark_after_operation_expiry() {
             "/v1/machines?cursor=page.two"
         );
     }
+}
+
+#[test]
+fn provisiond_closed_balance_keeps_invoice_history_and_restores() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    api.reply(200, deposit());
+    block_on(store.submit_deposit(&mut api, ORIGIN, 800, 1000)).unwrap();
+    api.reply(401, json!({}));
+    let view = block_on(store.provisiond_read(&mut api, ORIGIN, Read::Balance)).unwrap();
+    assert_eq!(view["phase"], "closed");
+    assert_eq!(view["invoice_issued"], true);
+
+    let mut store = reopen(&store);
+    api.reply(
+        200,
+        json!({"spending_token":format!("pvd_s_{}", "c".repeat(64)),
+        "credential_generation":1}),
+    );
+    block_on(store.provisiond_restore(&mut api, ORIGIN, &format!("pvd_r_{}", "b".repeat(64))))
+        .unwrap();
+    balance(&mut api, 800);
+    assert_eq!(
+        block_on(store.provisiond_read(&mut api, ORIGIN, Read::Balance)).unwrap()["available_sats"],
+        800
+    );
+    api.reply(401, json!({}));
+    assert_eq!(
+        block_on(store.provisiond_read(&mut api, ORIGIN, Read::Balance)).unwrap()["phase"],
+        "credential_rejected"
+    );
+}
+
+#[test]
+fn provisiond_late_disposed_order_prevents_a_second_create() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    approve(&mut store, &mut api, "machine-a");
+    let advance = |store: &mut Store<MemoryStorage>, api: &mut Script, now| {
+        block_on(store.provisiond_advance(api, &mut IntroductionStub, ORIGIN, false, false, now))
+            .unwrap()
+    };
+    balance(&mut api, 800);
+    api.reply(200, json!({"offers":[offer()]}));
+    api.replies.push_back(None);
+    assert_eq!(advance(&mut store, &mut api, 1000)["unknown"], true);
+    let original = api.requests.last().unwrap().2.clone().unwrap();
+
+    api.reply(200, json!({"operations":[],"next_cursor":"cut"}));
+    api.replies.push_back(None);
+    assert_eq!(advance(&mut store, &mut api, 1100)["unknown"], true);
+    assert!(block_on(store.provisiond_dispose_order(ORIGIN, &original)).is_err());
+
+    api.reply(200, json!({"operations":[],"next_cursor":null}));
+    api.reply(200, json!({"machines":[],"next_cursor":null}));
+    assert_eq!(advance(&mut store, &mut api, 1200)["observed_at_ms"], 1200);
+    let mut store = reopen(&store);
+    assert_eq!(store.provisiond_status(ORIGIN)["phase"], "order_not_found");
+    block_on(store.provisiond_dispose_order(ORIGIN, &original)).unwrap();
+    approve(&mut store, &mut api, "machine-a");
+
+    let mut store = reopen(&store);
+    balance(&mut api, 800);
+    api.reply(200, json!({"offers":[offer()]}));
+    api.reply(
+        200,
+        json!({"operations":[operation(&original, "running")],"next_cursor":null}),
+    );
+    api.reply(200, operation(&original, "running"));
+    assert_eq!(advance(&mut store, &mut api, 1300)["phase"], "operation");
+    assert_eq!(
+        api.requests
+            .iter()
+            .filter(|r| r.0 == "/v1/machines" && r.1.is_some())
+            .count(),
+        1
+    );
+    assert_eq!(
+        reopen(&store).provisiond_status(ORIGIN)["phase"],
+        "operation"
+    );
 }

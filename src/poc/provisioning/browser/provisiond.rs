@@ -1,7 +1,10 @@
 //! The account-free provider's worker entry. It has no default origin.
 use super::*;
-use crate::poc::provisioning::provisiond::{Transport, WireReply};
-use crate::store::provisiond::{Approval, CertificateIntroduction, Enrollment, Read};
+use crate::poc::provisioning::provisiond::{Transport, WireReply, quote};
+use crate::store::provisiond::{
+    Approval, CertificateIntroduction, ENROLMENT_UNKNOWN, Enrollment, INVITATION_REFUSED,
+    RECOVERY_REJECTED, Read,
+};
 
 thread_local! {
     static REQUEST: RefCell<std::rc::Weak<Pending>> = const { RefCell::new(std::rc::Weak::new()) };
@@ -28,6 +31,11 @@ pub(super) fn clear() {
 enum Action {
     Enrol {
         invitation: crate::poc::credit::SecretText,
+        #[serde(default)]
+        replace_closed: bool,
+    },
+    ShowRecovery {
+        enrollment_id: String,
     },
     ConfirmRecoverySaved {
         enrollment_id: Option<String>,
@@ -35,10 +43,21 @@ enum Action {
     Restore {
         recovery: crate::poc::credit::SecretText,
     },
+    Status,
     Read {
         request: Read,
+        enrollment_id: Option<String>,
+    },
+    Quote {
+        offer: serde_json::Value,
+        runway_seconds: u64,
+        headroom_sats: u64,
+    },
+    DisposeOrder {
+        order_key: String,
     },
     Activate {
+        #[serde(default)]
         amount_sats: u64,
         #[serde(default)]
         another_deposit: bool,
@@ -263,23 +282,43 @@ pub async fn provisiond_request(origin: String, request: String) -> Result<Strin
     }
     let store = local.store().ok_or(REFUSED)?;
     let view = match action {
-        Action::Enrol { invitation } => {
+        Action::Enrol {
+            invitation,
+            replace_closed,
+        } => {
             clear();
-            let mut enrollment = store
-                .provisiond_enrol(&mut api, &origin, &invitation.0)
-                .await?;
-            api.0.check()?;
-            if !VISIBLE.get() {
-                return Err(REFUSED.into());
+            match store
+                .provisiond_enrol(&mut api, &origin, &invitation.0, replace_closed)
+                .await
+            {
+                Ok(enrollment) => {
+                    api.0.check()?;
+                    if !VISIBLE.get() {
+                        return Err(REFUSED.into());
+                    }
+                    let view = json!({"enrollment_id":enrollment.id()});
+                    ENROLLMENT.with_borrow_mut(|saved| *saved = Some(enrollment));
+                    view
+                }
+                Err(error) if matches!(error.as_str(), INVITATION_REFUSED | ENROLMENT_UNKNOWN) => {
+                    json!({"phase":error})
+                }
+                Err(error) => return Err(error),
             }
-            let recovery = enrollment.show_recovery().ok_or(REFUSED)?;
-            let answer = serde_json::to_string(&EnrolmentReply {
-                recovery: recovery.as_str(),
-                enrollment_id: enrollment.id(),
-            })
-            .map_err(|_| REFUSED)?;
-            ENROLLMENT.with_borrow_mut(|saved| *saved = Some(enrollment));
-            return Ok(answer);
+        }
+        Action::ShowRecovery { enrollment_id } => {
+            return ENROLLMENT.with_borrow_mut(|pending| {
+                let enrollment = pending
+                    .as_mut()
+                    .filter(|enrollment| enrollment.for_request(&origin, &enrollment_id))
+                    .ok_or(REFUSED)?;
+                let recovery = enrollment.show_recovery().ok_or(REFUSED)?;
+                serde_json::to_string(&EnrolmentReply {
+                    recovery: recovery.as_str(),
+                    enrollment_id: enrollment.id(),
+                })
+                .map_err(|_| REFUSED.into())
+            });
         }
         Action::ConfirmRecoverySaved { enrollment_id } => {
             if let Some(id) = enrollment_id {
@@ -295,12 +334,61 @@ pub async fn provisiond_request(origin: String, request: String) -> Result<Strin
         }
         Action::Restore { recovery } => {
             clear();
-            store
+            match store
                 .provisiond_restore(&mut api, &origin, &recovery.0)
-                .await?;
-            json!({"restored":true})
+                .await
+            {
+                Ok(()) => json!({"restored":true}),
+                Err(error) if error == RECOVERY_REJECTED => json!({"phase":RECOVERY_REJECTED}),
+                Err(error) => return Err(error),
+            }
         }
-        Action::Read { request } => store.provisiond_read(&mut api, &origin, request).await?,
+        Action::Status => {
+            let mut status = store.provisiond_status(&origin);
+            ENROLLMENT.with_borrow(|pending| {
+                if let Some(pending) = pending.as_ref().filter(|p| p.for_request(&origin, p.id())) {
+                    status["enrollment_id"] = json!(pending.id());
+                }
+            });
+            status
+        }
+        Action::Read {
+            request,
+            enrollment_id,
+        } => {
+            let now_ms = js_sys::Date::now() as u64;
+            if let Some(id) = enrollment_id {
+                let Read::Offers { provider } = request else {
+                    return Err(REFUSED.into());
+                };
+                let pending = ENROLLMENT.with_borrow_mut(Option::take).ok_or(REFUSED)?;
+                let result = if pending.for_request(&origin, &id) {
+                    store
+                        .provisiond_pending_offers(&mut api, &pending, provider, now_ms)
+                        .await
+                } else {
+                    Err(REFUSED.into())
+                };
+                api.0.check()?;
+                if !VISIBLE.get() {
+                    return Err(REFUSED.into());
+                }
+                ENROLLMENT.with_borrow_mut(|saved| *saved = Some(pending));
+                result?
+            } else {
+                store
+                    .provisiond_read_at(&mut api, &origin, request, now_ms)
+                    .await?
+            }
+        }
+        Action::Quote {
+            offer,
+            runway_seconds,
+            headroom_sats,
+        } => quote(&offer, runway_seconds, headroom_sats).ok_or(REFUSED)?,
+        Action::DisposeOrder { order_key } => {
+            store.provisiond_dispose_order(&origin, &order_key).await?
+        }
         Action::Activate {
             amount_sats,
             another_deposit,
