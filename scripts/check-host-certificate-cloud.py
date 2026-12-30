@@ -22,6 +22,7 @@ patterns = {
     'public half': [public.encode(), wire[-32:], wire[-32:].hex().encode()],
 }
 found = {label: [] for label in patterns}
+unreadable = []
 for root in ('/', '/run'):
     device = os.stat(root).st_dev
     for path, dirs, files in os.walk(root):
@@ -36,8 +37,10 @@ for root in ('/', '/run'):
                     for label, needles in patterns.items():
                         if any(contents.find(needle) >= 0 for needle in needles):
                             found[label].append(str(file))
-            except (OSError, ValueError):
+            except FileNotFoundError:
                 pass
+            except (OSError, ValueError) as why:
+                unreadable.append(f'{file}: {why}')
 cert = Path('/etc/ssh/ssh_host_ed25519_key-cert.pub')
 if cert.exists():
     details = subprocess.check_output(['ssh-keygen', '-Lf', str(cert)], text=True)
@@ -50,6 +53,7 @@ print(json.dumps({
     'cache_exists': Path('/var/lib/cloud/instance/obj.pkl').exists(),
     'seed_attached': 'CIDATA' in subprocess.check_output(['lsblk', '-no', 'LABEL'], text=True).upper(),
     'authority': {label: sorted(paths) for label, paths in found.items()},
+    'unreadable': unreadable,
 }))
 """
 
@@ -175,7 +179,8 @@ def test_guest(image, work, qemu, observe):
                     assert evidence["runcmd_runs"] == original["runcmd_runs"]
                 if not observe:
                     assert evidence["cache_exists"], "cloud-init lost its instance cache"
-                    assert "/run/farseed-host-authority" not in evidence["authority"]["key text"]
+                    assert not evidence["unreadable"], "the scan must read every file"
+                    assert not evidence["authority"]["key text"], "the authority's private text is still in the guest"
                 ssh("sudo systemctl poweroff --no-block")
                 assert guest.wait(timeout=60) == 0
             finally:
