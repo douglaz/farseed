@@ -2113,7 +2113,9 @@ async fn connect(
     ))
 }
 
-/// A fixed first-session command. A lost reply leaves cleanup pending on the pinned key.
+/// A fixed first-session command. If the server refuses it, for example because another sshd setting is
+/// broken, the removal stays pending for the next connection and this one goes on: the pin alone admits
+/// the server, and the person may need this connection to repair it.
 async fn remove_host_certificate(
     ssh: &client::Handle<PinCheck>,
     journal: &dyn Opens,
@@ -2160,9 +2162,7 @@ async fn remove_host_certificate(
             _ => {}
         }
     }
-    Err(Refusal::Failed(
-        "The first session could not remove sshd's host certificate setting.".into(),
-    ))
+    Ok(())
 }
 
 /// The next frame, which the handshake requires to be a JSON text frame.
