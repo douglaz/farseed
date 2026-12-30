@@ -270,8 +270,8 @@ pub(super) fn valid_account_id(account: &str) -> bool {
 }
 
 /// Separate from inference credential admission: a hexadecimal scalar is required here.
-pub struct Account(Zeroizing<[u8; 32]>);
-impl Account {
+pub(crate) struct LnvpsAccount(Zeroizing<[u8; 32]>);
+impl LnvpsAccount {
     pub fn parse(input: &[u8]) -> Result<Self, String> {
         if input.len() != 64 || !input.iter().all(u8::is_ascii_hexdigit) {
             return Err("Enter a valid 64-hex provider account private key.".into());
@@ -1150,6 +1150,12 @@ pub fn suitable_payment(payment: &Value, vm: u64, expected: &BillingTerms, creat
 pub(super) fn lightning_invoice_terms(payment: &Value) -> Option<LightningInvoiceTerms> {
     let invoice = text(&payment["data"], "lightning", 8192).ok()?;
     crate::bolt11::terms(invoice, payment_id(payment).ok()?, "lnbc")
+}
+
+pub(super) fn new_invoice_terms(payment: &Value, maximum: u64) -> Option<LightningInvoiceTerms> {
+    let invoice = text(&payment["data"], "lightning", 8192).ok()?;
+    let terms = crate::bolt11::decode(invoice, "lnbc", Some(maximum))?;
+    terms.matches_hash(payment_id(payment).ok()?).then_some(terms)
 }
 
 const HOST_KEY_FAMILIES: [&str; 3] = ["ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256"];

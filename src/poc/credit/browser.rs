@@ -556,7 +556,7 @@ async fn fund(fence: &Fence, amount: u64) -> Result<(), String> {
             return Err(INVOICE_INVALID.into());
         }
     }
-    let invoice = Invoice::from_response(status, &value.0, amount, baseline)?;
+    let invoice = Invoice::from_arrival(status, &value.0, amount, baseline)?;
     append(fence, Record::Invoice(invoice)).await
 }
 async fn check_invoice(fence: &Fence, automatic: bool) -> Result<(), String> {

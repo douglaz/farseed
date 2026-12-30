@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {fixtureInvoice, fixturePaymentId} from './lightning-fixture.mjs';
 import {minimum} from './completion-page.mjs';
 import {purchaseSnapshot} from './layout-page.mjs';
 const layoutProof=process.env.TAU_LAYOUT_PROOF==='1';
@@ -366,7 +367,17 @@ const responseVm=vm=>({...vm,status:readinessState?{...vm.status,state:readiness
 const renewalQuote=()=>customOfferQuote?{...customOfferQuote}:({amount:quoteVersion?1000000*(quoteVersion+1):changePrice&&planCurrency==='BTC'?2000000:1000000,tax:230000,processing_fee:10000,currency:'BTC',time:periodSeconds});
 const nanoseconds=ms=>new Date(ms).toISOString().replace(/\.\d{3}Z$/,'.999999999Z');
 const databasePayment=p=>({...p,created:p.created.replace(/\.\d+Z$/,'Z'),expires:p.expires.replace(/\.\d+Z$/,'Z')});
-const makePayment=()=>{const now=providerNow();return {id:'aabb',vm_id:11,created:nanoseconds(now),expires:nanoseconds(now+(scenario==='expired-invoice'||scenario==='close-invoice'?1000:86400000)),...renewalQuote(),is_paid:paid,data:{lightning:'lnbc1fixtureinvoice'},is_upgrade:false};};
+const makePayment = (id = fixturePaymentId) => {
+  const now = providerNow();
+  const lifetime = scenario === 'expired-invoice' || scenario === 'close-invoice' ? 1 : 86400;
+  const terms = renewalQuote();
+  return {
+    id, vm_id: 11, created: nanoseconds(now), expires: nanoseconds(now + lifetime * 1000),
+    ...terms, is_paid: paid, is_upgrade: false,
+    data: {lightning: fixtureInvoice(id, Math.ceil((terms.amount + terms.tax) / 1000) * 1000,
+      Math.floor(now / 1000), lifetime)},
+  };
+};
 const syntheticHostKey=(keyType,fields)=>{
   const blob=Buffer.concat([Buffer.from(keyType),...fields].map(field=>{const bytes=Buffer.from(field),length=Buffer.alloc(4);length.writeUInt32BE(bytes.length);return Buffer.concat([length,bytes]);}));
   return {key_type:keyType,public_key:blob.toString('base64'),fingerprint_sha256:'SHA256:'+digest(blob).toString('base64url').replace(/-/g,'+').replace(/_/g,'/')};
@@ -560,7 +571,7 @@ qualification: try {
       if(transport==='stall'&&req.url==='/api/v1/vm/templates'){accept();res.writeHead(200,{'Content-Type':'application/json'});const timer=setTimeout(()=>{fixtureTimers.delete(timer);if(!res.destroyed)res.end(JSON.stringify({data:{templates:[fixed],custom_template:[custom]}}));},16000);fixtureTimers.add(timer);return;}
       if(echoSignatureMode!==null&&req.url==='/api/v1/vm/templates'){heldSignatureEcho??=signatureForms(event.sig)[echoSignatureMode];res.setHeader('Content-Type','application/json');res.end(JSON.stringify({data:{templates:[{...fixed,name:heldSignatureEcho}],custom_template:[custom]}}));return;}
       if(echo&&req.url==='/api/v1/vm/templates'){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({data:{templates:[{...fixed,name:echo}],custom_template:[custom]}}));return;}
-      if(purged && (req.url==='/api/v1/vm/11' || (req.url==='/api/v1/vm/11/payments?limit=100&offset=0' && scenario!=='close-soft-deleted') || (req.url==='/api/v1/payment/aabb' && missingPayment))){
+      if(purged && (req.url==='/api/v1/vm/11' || (req.url==='/api/v1/vm/11/payments?limit=100&offset=0' && scenario!=='close-soft-deleted') || (req.url===`/api/v1/payment/${fixturePaymentId}` && missingPayment))){
         accept();
         let output=missingMode==='bare'?'':missingMode==='malformed'?'{':missingMode==='html'?'<html>missing</html>':missingMode==='wrong-type'?JSON.stringify({error:404}):JSON.stringify({error:'Resource not found'});
         if(missingMode==='oversized'||missingMode==='at-bound'){
@@ -621,11 +632,11 @@ qualification: try {
           if(lostCreate){res.destroy();return;}break;
         case 'GET /api/v1/vm/11':result=responseVm(machines[0]);break;
         case 'GET /api/v1/vm/12':result={...responseVm(machines[0]),id:12};break;
-        case 'GET /api/v1/vm/11/payments?limit=100&offset=0':{let history=payments.map(databasePayment);if(scenario==='empty-invoice')history=[];if(scenario==='multiple-invoice'&&history.length)history.push({...history[0],id:'aacc'});if(scenario==='incomplete-invoice'&&history.length)history=Array.from({length:100},(_,i)=>({...history[0],id:i.toString(16).padStart(4,'0')}));if(scenario==='conflicting-invoice'&&history.length)history[0].vm_id=12;result=history;break;}
+        case 'GET /api/v1/vm/11/payments?limit=100&offset=0':{let history=payments.map(databasePayment);if(scenario==='empty-invoice')history=[];if(scenario==='multiple-invoice'&&history.length)history.push(databasePayment(makePayment('4b'.repeat(32))));if(scenario==='incomplete-invoice'&&history.length)history=Array.from({length:100},(_,i)=>({...history[0],id:i.toString(16).padStart(4,'0')}));if(scenario==='conflicting-invoice'&&history.length)history[0].vm_id=12;result=history;break;}
         case 'GET /api/v1/vm/11/renew/quote?method=lightning&intervals=1':if(unavailableQuote){res.writeHead(503).end();return;}result=quoteResponseMode==='missing'?{currency:'BTC'}:quoteResponseMode==='malformed'?{...renewalQuote(),time:'unknown'}:renewalQuote();break;
         case 'GET /api/v1/vm/11/renew?method=lightning&intervals=1':
           check(!payments.length||scenario==='counter-fresh','one initial invoice');
-          payments.push({...makePayment(),id:payments.length?'aacc':'aabb'});result=payments.at(-1);accept();effect(route);
+          payments.push(makePayment(payments.length ? '4b'.repeat(32) : fixturePaymentId));result=payments.at(-1);accept();effect(route);
           if (lostInvoiceJourney) {
             // Leave an incomplete HTTP response after issuance. A pre-header socket close
             // can instead make the browser automatically replay the apparent GET read.
@@ -637,7 +648,7 @@ qualification: try {
             return;
           }
           if(lostInvoice){res.destroy();return;}break;
-        case 'GET /api/v1/payment/aabb':result={...databasePayment(payments[0]),is_paid:paid};break;
+        case `GET /api/v1/payment/${fixturePaymentId}`:result={...databasePayment(payments[0]),is_paid:paid};break;
         default: throw Error('unapproved provider route');
       }
       accept();res.setHeader('Content-Type','application/json');
@@ -1363,7 +1374,7 @@ if (${readinessCase}) {
         if(['close-invoice','close-intent','close-refresh-paid'].includes(scenario)){
           current=await action({action:'initial_invoice'});
           if(scenario==='close-intent')check(current.procurement.phase==='invoice_uncertain'&&!current.procurement.payment,'unreceived invoice remains an intent');
-          else check(current.procurement.payment?.id==='aabb','saved invoice retained before disappearance');
+          else check(current.procurement.payment?.id===fixturePaymentId,'saved invoice retained before disappearance');
         }
         purged=true;
         if(scenario==='close-soft-deleted'){
@@ -1408,7 +1419,7 @@ if (${readinessCase}) {
           await collectDispatches();const beforeDispatch=dispatches.length;
           await sleep(1100);const reportsBefore=await evaluate('reports.length');await click('#tau-provider-close');check(await evaluate("document.querySelector('#tau-provider-close').dataset.armed===''")&&await evaluate('reports.length')===reportsBefore,'the first Close press only asks');await click('#tau-provider-close');await wait(`reports.length>${reportsBefore}`);current=await report();await collectDispatches();
           check(!current.store_error&&!current.procurement.phase,'explicit close ends outstanding purchase');
-          check(current.procurement.closed==='Closed: the provider no longer has machine 11 or any payment record for it, and this purchase recorded no payment. You can approve a new purchase.'+(scenario==='close-invoice'?' If you paid invoice aabb, the provider no longer has a record of that payment; keep your proof of payment.':''),'retained close and invoice proof text');
+          check(current.procurement.closed==='Closed: the provider no longer has machine 11 or any payment record for it, and this purchase recorded no payment. You can approve a new purchase.'+(scenario==='close-invoice'?` If you paid invoice ${fixturePaymentId}, the provider no longer has a record of that payment; keep your proof of payment.`:''),'retained close and invoice proof text');
           check(await evaluate("document.querySelector('#tau-provider-progress').textContent.includes('You can approve a new purchase.')&&!document.querySelector('#tau-provider-selection-form button').disabled"),'returns to offer selection');
           assert.deepEqual(effects,beforeEffects,'closing sends no provider mutation');
           const closeReads=dispatches.slice(beforeDispatch);assert.deepEqual(closeReads.map(d=>d.method+' '+d.path),['GET /api/v1/vm','GET /api/v1/vm/11','GET /api/v1/vm/11/payments?limit=100&offset=0']);
@@ -1423,7 +1434,7 @@ if (${readinessCase}) {
           await reload();await restoredAccount();check((await report()).procurement.phase==='approved'&&(await report()).procurement.identity.index===savedIdentity.index+1,'second purchase replays without reviving closed purchase');
         }
       }else if(existingHistory){
-        check(current.procurement.vm_id===11&&current.procurement.payment?.id==='aabb','complete initial history reuses the existing payment');
+        check(current.procurement.vm_id===11&&current.procurement.payment?.id===fixturePaymentId,'complete initial history reuses the existing payment');
         check(current.procurement.billing?.vm_id===11,'existing history has same-VM quote evidence');
         const savedBilling=structuredClone(current.procurement.billing),quoteReads=count('GET /api/v1/vm/11/renew/quote?method=lightning&intervals=1');
         check((effects[invoiceRoute]??0)===0,'existing paid or unpaid history never issues another invoice');
@@ -1499,7 +1510,7 @@ if (${readinessCase}) {
               'lost reply retains a pending invoice intent without a payment identity');
             quoteVersion=1;
             await reload();
-            await wait('reports.at(-1)?.procurement?.payment?.id === "aabb"');
+            await wait(`reports.at(-1)?.procurement?.payment?.id === "${fixturePaymentId}"`);
             current=await report();
             check(count(historyRoute)>readsBeforeReopen, 'reopen reconciles the saved invoice from payment history');
             check(count(createRoute)===1 && count(invoiceRoute)===1, 'reopen transmits no second order or invoice');
@@ -1511,9 +1522,9 @@ if (${readinessCase}) {
         if(['empty-invoice','multiple-invoice','incomplete-invoice','conflicting-invoice'].includes(scenario)){
           await reload();await restoredAccount();await action({action:'initial_invoice'});await action({action:'resume'});check((await report()).procurement.phase==='invoice_uncertain','ambiguous invoice evidence stays uncertain');check(!(await report()).procurement.payment,'no ambiguous payment identity associated');
         }else{
-          check(current.procurement.payment?.id==='aabb','initial payment linked durably');
+          check(current.procurement.payment?.id===fixturePaymentId,'initial payment linked durably');
           check(payments[0].created.endsWith('.999999999Z')&&payments[0].expires.endsWith('.999999999Z'),'invoice issuance has nanosecond precision');
-          check(count('GET /api/v1/payment/aabb')>0,'later database payment read crosses the precision change');
+          check(count(`GET /api/v1/payment/${fixturePaymentId}`)>0,'later database payment read crosses the precision change');
           assert.deepEqual(current.procurement.payment,databasePayment(payments[0]));
           check(current.procurement.payment.currency==='BTC'&&current.procurement.payment.time===periodSeconds,'initial payment matches the provider Lightning quote currency and duration');
           if(planCurrency!=='BTC')check(current.procurement.selection.charge.currency===planCurrency&&current.procurement.billing.terms.currency==='BTC','fiat selected plan uses separately quoted Lightning billing terms');
@@ -1527,7 +1538,7 @@ if (${readinessCase}) {
             const rawBefore=await report();await action({action:'readiness_check'});assert.deepEqual((await inspect()).procurement_counts,beforePaid.procurement_counts,'unpaid action has no procurement records');
             paid=true;await action({action:'payment_check'});current=await report();
             const paidAt=current.procurement.paid_at;assert.ok(Number.isSafeInteger(paidAt));
-            await collectDispatches();const paidReads=count('GET /api/v1/payment/aabb');const traffic=dispatches.length;
+            await collectDispatches();const paidReads=count(`GET /api/v1/payment/${fixturePaymentId}`);const traffic=dispatches.length;
             const originCounts=(await inspect()).procurement_counts;
             await clock((paidAt+2)*1000);
             if(scenario==='readiness-reordered') {
@@ -1561,7 +1572,7 @@ if (${readinessCase}) {
               publication=true;await clock((paidAt+543)*1000);await tick();await wait('reports.at(-1)?.procurement?.target');
               assert.equal((await inspect()).procurement_counts.handoff,1,'zero presses reach saved Handoff');
             }
-            assert.equal(count('GET /api/v1/payment/aabb'),paidReads,'post-paid automatic traffic has zero payment rereads');
+            assert.equal(count(`GET /api/v1/payment/${fixturePaymentId}`),paidReads,'post-paid automatic traffic has zero payment rereads');
             assert.deepEqual(mutationDispatches(),mutations,'automatic readiness has no side-effecting routes');
             await collectDispatches();assert.ok(dispatches.slice(traffic).every(d=>d.method==='GET'&&d.path==='/api/v1/vm/11'),'automatic traffic is VM readiness only');
             const finalCounts=(await inspect()).procurement_counts;for(const kind of ['approved','registration_sent','invoice_sent','payment'])assert.equal(finalCounts[kind],originCounts[kind],'readiness cannot append '+kind);
@@ -1570,12 +1581,12 @@ if (${readinessCase}) {
             console.log(JSON.stringify({scenario,rawHttp:counts,dispatches,distinctAuthorizations:used.size}));break qualification;
           }
           if(scenario==='payment-poll'){
-            const mutations=structuredClone(mutationDispatches()),reads=count('GET /api/v1/payment/aabb');
-            check(await evaluate("document.querySelector('#tau-provider-progress a')?.getAttribute('href')==='lightning:lnbc1fixtureinvoice' && document.querySelector('#tau-provider-progress [data-invoice-expires]').textContent.includes('minutes left')"),'saved machine invoice has its wallet link and countdown');
+            const mutations=structuredClone(mutationDispatches()),reads=count(`GET /api/v1/payment/${fixturePaymentId}`);
+            check(await evaluate(`document.querySelector('#tau-provider-progress a')?.getAttribute('href')==='lightning:${payments[0].data.lightning}' && document.querySelector('#tau-provider-progress [data-invoice-expires]').textContent.includes('minutes left')`),'saved machine invoice has its wallet link and countdown');
             await invoke(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{globalThis.fixtureCopied=value;}}}));
             await invoke(()=>[...document.querySelectorAll('#tau-provider-progress button')].find(b=>b.textContent==='Copy').click());
             await wait('globalThis.fixtureCopied');check(await evaluate('fixtureCopied')===payments[0].data.lightning,'machine Copy uses the recorded invoice');
-            await sleep(5200);check(count('GET /api/v1/payment/aabb')>reads,'automatic payment status read');
+            await sleep(5200);check(count(`GET /api/v1/payment/${fixturePaymentId}`)>reads,'automatic payment status read');
             await wait('reports.filter(r=>r.payment_timer).length>=3');
             const pollReports=await evaluate('reports.filter(r=>r.payment_timer).slice(-2)');
             const pollContents=pollReports.map(({payment_timer,...content})=>{assert.equal(payment_timer,true,'payment timer tag survives publication');return content;});
@@ -1585,7 +1596,7 @@ if (${readinessCase}) {
             assert.deepEqual(mutationDispatches(),mutations,'payment polling creates no machine or invoice and never calls renewal');
             paid=true;await wait('reports.at(-1)?.procurement?.payment?.is_paid');current=await report();
             await wait('reports.at(-1)?.procurement?.target');current=await report();
-            const paidReads=count('GET /api/v1/payment/aabb');await message({lifecycle:'hidden'});await message({lifecycle:'visible'});await wait("events.some(e=>e.fixture_lifecycle==='visible')");check(count('GET /api/v1/payment/aabb')===paidReads,'paid automatic readiness never rereads payment');
+            const paidReads=count(`GET /api/v1/payment/${fixturePaymentId}`);await message({lifecycle:'hidden'});await message({lifecycle:'visible'});await wait("events.some(e=>e.fixture_lifecycle==='visible')");check(count(`GET /api/v1/payment/${fixturePaymentId}`)===paidReads,'paid automatic readiness never rereads payment');
             assert.deepEqual(mutationDispatches(),mutations,'paid observation has no mutation');
           }
           if (invoiceExpiryDisplay) {
@@ -1642,7 +1653,7 @@ if (${readinessCase}) {
           } else if(scenario==='expired-invoice') {await sleep(1100);current=await action({action:'resume'});check(current.store_error.includes('expired'),'expired invoice pauses without reissue');}
           else{
             if (localJourney) {
-              check(await evaluate("document.querySelector('#tau-provider-progress [href=\"lightning:lnbc1fixtureinvoice\"]')?.checkVisibility()"), 'synthetic invoice visibly awaits payment');
+              check(await evaluate(`document.querySelector('#tau-provider-progress [href="lightning:${payments[0].data.lightning}"]')?.checkVisibility()`), 'synthetic invoice visibly awaits payment');
               await click('#fixture-pay');
               await wait("document.querySelector('#fixture-pay-status').textContent === 'Synthetic payment recorded'");
               await wait('reports.at(-1)?.procurement?.phase === "handed_off"');

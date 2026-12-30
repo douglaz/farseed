@@ -10,22 +10,22 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use zeroize::Zeroizing;
 
-pub(crate) use lnvps::{KEY_WAIT, PublishedKeys};
+pub(crate) use lnvps::{KEY_WAIT, LnvpsAccount, PublishedKeys};
 pub(crate) const EMAIL_REQUIRED: &str = lnvps::EMAIL_REQUIRED;
 
 macro_rules! providers {
     ($declare:ident $($args:tt)*) => {
         $declare! {
             $($args)*;
-            Lnvps => lnvps,
+            Lnvps => lnvps::LnvpsAccount,
             #[cfg(test)]
-            Fixture => fixture,
+            Fixture => fixture::FixtureAccount,
         }
     };
 }
 
 macro_rules! declare_providers {
-    (; $($(#[$attr:meta])* $variant:ident => $module:ident,)*) => {
+    (; $($(#[$attr:meta])* $variant:ident => $module:ident :: $account:ident,)*) => {
         $($(#[$attr])* mod $module;)*
 
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -37,7 +37,7 @@ macro_rules! declare_providers {
         pub struct Account(AccountKind);
 
         enum AccountKind {
-            $($(#[$attr])* $variant($module::Account),)*
+            $($(#[$attr])* $variant($module::$account),)*
         }
 
         impl Account {
@@ -85,7 +85,7 @@ macro_rules! declare_providers {
             pub(crate) fn parse_account(self, input: &[u8]) -> Result<Account, String> {
                 match self {
                     $($(#[$attr])* Self::$variant =>
-                        $module::Account::parse(input).map(|account| Account(AccountKind::$variant(account))),)*
+                        $module::$account::parse(input).map(|account| Account(AccountKind::$variant(account))),)*
                 }
             }
         }
@@ -96,7 +96,7 @@ providers!(declare_providers);
 
 macro_rules! dispatch_provider {
     ($vendor:expr, $provider:ident => $call:expr;
-     $($(#[$attr:meta])* $variant:ident => $module:ident,)*) => {
+     $($(#[$attr:meta])* $variant:ident => $module:ident :: $account:ident,)*) => {
         match $vendor {
             $($(#[$attr])* Vendor::$variant => {
                 use $module as $provider;
@@ -193,10 +193,6 @@ pub(crate) struct AccountFields {
 impl Vendor {
     pub fn is_lnvps(&self) -> bool {
         matches!(self, Self::Lnvps)
-    }
-    #[cfg(test)]
-    pub(crate) fn from_id(id: &str) -> Result<Self, serde_json::Error> {
-        Self::deserialize(serde::de::value::StrDeserializer::new(id))
     }
     pub(crate) fn valid_account_id(self, account: &str) -> bool {
         providers!(dispatch_provider self, provider => provider::valid_account_id(account))
@@ -411,6 +407,13 @@ impl Vendor {
     }
     pub(crate) fn lightning_invoice_terms(self, payment: &Value) -> Option<LightningInvoiceTerms> {
         providers!(dispatch_provider self, provider => provider::lightning_invoice_terms(payment))
+    }
+    pub(crate) fn new_invoice_terms(
+        self,
+        payment: &Value,
+        maximum: u64,
+    ) -> Option<LightningInvoiceTerms> {
+        providers!(dispatch_provider self, provider => provider::new_invoice_terms(payment, maximum))
     }
     pub(crate) fn published_pin(self, vm: &Value) -> Result<(Value, String), String> {
         providers!(dispatch_provider self, provider => provider::published_pin(vm))

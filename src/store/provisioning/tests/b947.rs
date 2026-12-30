@@ -409,7 +409,7 @@ fn jb6_purchase_recovery_saves_receipt_without_publishing_and_uses_it_for_expiry
     assert_eq!(purchase.invoice_history_at_ms, Some(watermark));
     assert_eq!(
         purchase.invoice_history_ids,
-        BTreeSet::from(["aabb".into()])
+        BTreeSet::from([fixtures::FIXTURE_PAYMENT_ID.into()])
     );
 }
 
@@ -484,7 +484,7 @@ fn b947_stop(stage: StopStage, now: u64) -> Stopped {
         checked_at: now,
         read_status: 200,
         failing_ids: if stage == StopStage::PaymentConflict {
-            vec![json!("aabb")]
+            vec![json!(fixtures::FIXTURE_PAYMENT_ID)]
         } else {
             Vec::new()
         },
@@ -840,7 +840,10 @@ fn b947_payment_conflict_stop_rechecks_history_and_replays_for_both_sources() {
         conflict["is_upgrade"] = json!(true);
         api.inner.payments.push(conflict);
         assert!(block_on(s.associate_payment(&mut api, false)).is_err());
-        assert_eq!(s.procurement_view()["stop"]["failing_ids"], json!(["aabb"]));
+        assert_eq!(
+            s.procurement_view()["stop"]["failing_ids"],
+            json!([fixtures::FIXTURE_PAYMENT_ID])
+        );
         assert!(s.procurement_view()["stop"].get("history").is_none());
         let stop = s.procurement_recovery.stop.clone().unwrap();
         assert!(
@@ -1004,7 +1007,10 @@ fn b947_lost_invoice_reply_selects_once_before_display() {
     let (mut s, mut api) = b947_invoice_intent(false);
     api.inner.payments.push(fixtures::payment(11));
     assert!(!block_on(s.associate_payment(&mut api, true)).unwrap());
-    assert_eq!(s.procurement_view()["payment"]["id"], "aabb");
+    assert_eq!(
+        s.procurement_view()["payment"]["id"],
+        fixtures::FIXTURE_PAYMENT_ID
+    );
     assert!(s.procurement_view()["payment_notice"].is_null());
     assert_eq!(reopen(&s).procurement, s.procurement);
     assert_eq!(

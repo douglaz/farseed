@@ -95,8 +95,18 @@ pub(crate) fn vm(selected: &Selection, vm_id: u64) -> Value {
     // `deleting_on` both null; the fixture now carries `deleting_on` as the provider's listing does.
     json!({"id":vm_id,"subscription_id":21,"expires":null,"deleting_on":null,"created":"2026-11-06T14:00:00Z","image":selected.image,"template":template,"ssh_key":{"id":7,"name":"tau-0","created":"2026-11-06T14:00:00Z"},"ip_assignments":[{"id":1,"ip":"192.0.2.10/24","gateway":"192.0.2.1"}],"status":{"state":"running","timestamp":1793973600u64},"auto_renewal_enabled":true,"host_ssh_keys":publications(false)})
 }
+pub(crate) const FIXTURE_PAYMENT_PATH: &str =
+    "/api/v1/payment/4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a";
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const FIXTURE_PAYMENT_ID: &str =
+    FIXTURE_PAYMENT_PATH.split_at("/api/v1/payment/".len()).1;
+
 pub(crate) fn payment(vm: u64) -> Value {
-    json!({"id":"aabb","vm_id":vm,"created":"2026-11-06T14:00:00Z","expires":"2026-11-07T14:00:00Z","amount":1000000,"tax":230000,"processing_fee":10000,"currency":"BTC","is_paid":false,"data":{"lightning":"lnbc1fixtureinvoice"},"time":2592000,"is_upgrade":false})
+    payment_with_invoice(vm, 0x4a, "12300n", Some(86400))
+}
+
+fn payment_with_invoice(vm: u64, hash_byte: u8, hrp_amount: &str, expiry: Option<u64>) -> Value {
+    json!({"id":hex::encode([hash_byte; 32]),"vm_id":vm,"created":"2026-11-06T14:00:00Z","expires":"2026-11-07T14:00:00Z","amount":1000000,"tax":230000,"processing_fee":10000,"currency":"BTC","is_paid":false,"data":{"lightning":synthetic_lightning_invoice(hash_byte, hrp_amount, expiry)},"time":2592000,"is_upgrade":false})
 }
 
 pub(crate) fn billing_terms() -> BillingTerms {
@@ -106,6 +116,14 @@ pub(crate) fn billing_terms() -> BillingTerms {
 // A synthetic wire invoice for the amount, payment hash, checksum and expiry checks.
 // The page leaves signature verification to the wallet, so this fixture uses zero signature words.
 pub(crate) fn recovered_invoice(hash_byte: u8, hrp_amount: &str, expiry: Option<u64>) -> Value {
+    payment_with_invoice(11, hash_byte, hrp_amount, expiry)
+}
+
+pub(crate) fn synthetic_lightning_invoice(
+    hash_byte: u8,
+    hrp_amount: &str,
+    expiry: Option<u64>,
+) -> String {
     const ALPHABET: &[u8] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
     let prefix = format!("lnbc{hrp_amount}");
     let created = timestamp("2026-11-06T14:00:00Z").unwrap();
@@ -161,10 +179,7 @@ pub(crate) fn recovered_invoice(hash_byte: u8, hrp_amount: &str, expiry: Option<
         .into_iter()
         .map(|word| char::from(ALPHABET[usize::from(word)]))
         .collect();
-    let mut row = payment(11);
-    row["id"] = json!(hex::encode([hash_byte; 32]));
-    row["data"]["lightning"] = json!(format!("{prefix}1{data}"));
-    row
+    format!("{prefix}1{data}")
 }
 
 #[test]
@@ -919,7 +934,7 @@ fn provisioning_decoded_missing_is_bounded_to_read_only_routes_and_error_objects
     let paths = [
         "/api/v1/vm/11",
         "/api/v1/vm/11/payments?limit=100&offset=0",
-        "/api/v1/payment/aabb",
+        FIXTURE_PAYMENT_PATH,
     ];
     for path in paths {
         for body in [

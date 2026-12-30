@@ -99,8 +99,8 @@ impl Credential for SessionInferenceKey {
     const ROW: u8 = 2;
     const NAME: &'static str = "Inference **session** key";
 }
-impl sealed::Sealed for crate::poc::provisioning::Account {}
-impl Credential for crate::poc::provisioning::Account {
+impl sealed::Sealed for crate::poc::provisioning::LnvpsAccount {}
+impl Credential for crate::poc::provisioning::LnvpsAccount {
     const ROW: u8 = 1;
     const NAME: &'static str = "Vendor API credential, used through a typed adapter";
 }
@@ -403,6 +403,10 @@ mod tests {
             "a public random execution discriminator, included in reference admission checks; never used as a signing/encryption key or a credential",
         ),
         (
+            "LightningInvoiceTerms",
+            "the public BOLT11 payment hash identifies an invoice; it cannot authorize payment",
+        ),
+        (
             "LegacyPattern",
             "legacy fingerprint lengths, prefilters and one-way digests; retained only to decode old journal records, never used as a credential or key",
         ),
@@ -415,7 +419,7 @@ mod tests {
             (name, T::ROW, T::NAME)
         }
         vec![
-            entry::<crate::poc::provisioning::Account>(),
+            entry::<crate::poc::provisioning::LnvpsAccount>(),
             entry::<crate::seed::Seed>(),
             entry::<SshClientKey>(),
             entry::<AttestSenderKey>(),

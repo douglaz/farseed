@@ -10,8 +10,8 @@ pub(super) fn valid_account_id(account: &str) -> bool {
     account == "fixture-account"
 }
 
-pub(super) struct Account;
-impl Account {
+pub(super) struct FixtureAccount;
+impl FixtureAccount {
     const TOKEN: &str = "fixture-only-token";
 
     pub(super) fn parse(input: &[u8]) -> Result<Self, String> {

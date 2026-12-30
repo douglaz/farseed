@@ -1,3 +1,4 @@
+import {fixtureInvoice} from './lightning-fixture.mjs';
 import {phoneSnapshot} from './layout-page.mjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -66,8 +67,16 @@ export function fixtureCredit({standIn = false} = {}) {
    }
    if(state.mode==='invoice-lost'){res.destroy();return true;}
    if(state.mode==='invoice-fail'){answer(503,{error:'private-prefix'});return true;}
-   const invoice={invoice_id:'invoice-'+state.invoiceCalls,amount:body.amount,currency:'SATS',created_at:Math.floor(Date.now()/1000),expires_at:Math.floor(Date.now()/1000)+(state.mode==='past-expiry'?-1:state.invoiceLifetime??120),lightning_invoice:'lnbc1000synthetic'+state.invoiceCalls,checkout_url:'https://checkout.example/unused'};
-   if(state.mode==='invoice-invalid')invoice.lightning_invoice='LNBC1000invalid';
+   const now = Math.floor(Date.now()/1000);
+   const lifetime = state.invoiceLifetime ?? 120;
+   const hash = state.invoiceCalls.toString(16).padStart(64, '0');
+   const invoice = {
+    invoice_id: 'invoice-' + state.invoiceCalls, amount: body.amount, currency: 'SATS',
+    created_at: now, expires_at: now + (state.mode === 'past-expiry' ? -1 : lifetime),
+    lightning_invoice: fixtureInvoice(hash, body.amount * 1000, now, lifetime),
+    checkout_url: 'https://checkout.example/unused',
+   };
+   if(state.mode==='invoice-invalid')invoice.lightning_invoice='lnbc1000invalid';
    state.invoices.push(invoice);answer(201,invoice);return true;
   }
   if(route.startsWith('/topup/status/')){

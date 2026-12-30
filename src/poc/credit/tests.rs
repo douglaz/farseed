@@ -410,3 +410,24 @@ fn poc_credit_ai_key_request_and_returned_cap_are_exactly_five_dollars() {
         assert!(returned_mint(&response, &mint).is_err());
     }
 }
+
+#[test]
+fn credit_arrival_checks_lightning_amount_hash_checksum_and_expiry() {
+    use crate::poc::provisioning::tests::synthetic_lightning_invoice;
+    let mut value = json!({
+        "invoice_id": "invoice-1", "amount": 1000, "currency": "SATS", "expires_at": 200,
+        "payment_hash": hex::encode([7; 32]),
+        "lightning_invoice": synthetic_lightning_invoice(7, "10u", Some(900)),
+    });
+    assert!(Invoice::from_arrival(201, &value, 1000, 0.0).is_ok());
+    for invalid in [
+        synthetic_lightning_invoice(7, "11u", Some(900)),
+        synthetic_lightning_invoice(8, "10u", Some(900)),
+        synthetic_lightning_invoice(7, "10u", Some(0)),
+        "lnbc1000synthetic".into(),
+    ] {
+        value["lightning_invoice"] = json!(invalid);
+        assert!(Invoice::from_arrival(201, &value, 1000, 0.0).is_err());
+    }
+    assert!(Invoice::from_response(201, &value, 1000, 0.0).is_ok());
+}

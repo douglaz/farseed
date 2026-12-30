@@ -302,6 +302,27 @@ impl Invoice {
             outcome: Payment::Pending,
         })
     }
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn from_arrival(
+        status: u16,
+        value: &Value,
+        requested: u64,
+        baseline: f64,
+    ) -> Result<Self, String> {
+        let invoice = Self::from_response(status, value, requested, baseline)?;
+        let decoded = crate::bolt11::decode(&invoice.bolt11, "lnbc", Some(requested * 1_000))
+            .ok_or(INVOICE_INVALID)?;
+        // The credit service's invoice identifier is used for status reads. A separately
+        // supplied payment hash, when present, must match the BOLT11 hash.
+        if value
+            .get("payment_hash")
+            .is_some_and(|hash| hash.as_str().is_none_or(|hash| !decoded.matches_hash(hash)))
+        {
+            return Err(INVOICE_INVALID.into());
+        }
+        Ok(invoice)
+    }
+
     pub fn may_poll(&self, now: u64) -> bool {
         !matches!(
             self.outcome,

@@ -432,6 +432,19 @@ fn approved_wallet_max(terms: &BillingTerms) -> u64 {
     (terms.amount + terms.tax).div_ceil(1_000) * 1_000
 }
 
+fn check_unpaid_invoice_arrival(p: &Purchase, payment: &Value) -> Result<(), String> {
+    if !p.vendor.paid(payment) {
+        let terms = &p.billing.as_ref().ok_or(REFUSED)?.terms;
+        if p.vendor
+            .new_invoice_terms(payment, approved_wallet_max(terms))
+            .is_none()
+        {
+            return Err(INVOICE_TERMS_UNVERIFIED.into());
+        }
+    }
+    Ok(())
+}
+
 fn invoice_history_pending(p: &Purchase) -> bool {
     (p.invoice.is_some() || p.payment.is_some()) && p.paid_at.is_none() && p.target.is_none()
 }
@@ -2902,7 +2915,7 @@ impl<S: Storage> Store<S> {
         let ids = p.vendor.unique_ids(&json!(rows))?;
         result
             .failing
-            .extend(known.iter().cloned().filter(|id| !ids.contains(id)));
+            .extend(known.iter().filter(|&id| !ids.contains(id)).cloned());
         if !result.failing.is_empty() {
             // A missing VM may have lost its billing evidence in a purge.
             return Ok(result);
@@ -3278,7 +3291,7 @@ impl<S: Storage> Store<S> {
             if p.invoice.is_some() {
                 let present = history
                     .iter()
-                    .map(|row| Ok(p.vendor.canonical_payment_id(row)?))
+                    .map(|row| p.vendor.canonical_payment_id(row))
                     .collect::<Result<BTreeSet<_>, String>>()?;
                 if saved.invoice_history_ids.iter().any(|id| {
                     !present.contains(id)
@@ -3303,6 +3316,7 @@ impl<S: Storage> Store<S> {
                 if p.invoice.is_some() && p.vendor.payment_expires(payment)? <= now {
                     return Err(INVOICES_EXPIRED.into());
                 }
+                check_unpaid_invoice_arrival(saved, payment)?;
                 self.procurement_commit(self.payment_record(payment.clone(), now))
                     .await?;
                 return Ok(false);
@@ -3318,11 +3332,9 @@ impl<S: Storage> Store<S> {
             for row in &history {
                 let lightning = p
                     .vendor
-                    .lightning_invoice_terms(row)
+                    .new_invoice_terms(row, approved_max)
                     .ok_or(INVOICE_TERMS_UNVERIFIED)?;
-                if lightning.amount_millisats > approved_max
-                    || wallet_amount.is_some_and(|amount| amount != lightning.amount_millisats)
-                {
+                if wallet_amount.is_some_and(|amount| amount != lightning.amount_millisats) {
                     return Err(INVOICE_TERMS_UNVERIFIED.into());
                 }
                 wallet_amount = Some(lightning.amount_millisats);
@@ -3537,6 +3549,7 @@ impl<S: Storage> Store<S> {
             .provider_read(api, p.vendor.invoice(&vm_id))
             .await
             .map_err(|_| INVOICE_CONFIRMATION_MISSING)?;
+        check_unpaid_invoice_arrival(&p, &payment)?;
         self.procurement_commit(self.payment_record(payment, api.now()))
             .await?;
         Ok(false)

@@ -1,9 +1,27 @@
 pub(crate) struct LightningInvoiceTerms {
     pub amount_millisats: u64,
     pub expires: u64,
+    payment_hash: [u8; 32],
+}
+
+impl LightningInvoiceTerms {
+    pub(crate) fn matches_hash(&self, expected: &str) -> bool {
+        let mut id = [0_u8; 32];
+        hex::decode_to_slice(expected, &mut id).is_ok() && self.payment_hash == id
+    }
 }
 
 pub(crate) fn terms(invoice: &str, hash_hex: &str, network: &str) -> Option<LightningInvoiceTerms> {
+    let terms = decode(invoice, network, None)?;
+    terms.matches_hash(hash_hex).then_some(terms)
+}
+
+/// A spending limit is supplied only on arrival of a new invoice.
+pub(crate) fn decode(
+    invoice: &str,
+    network: &str,
+    approved_millisats: Option<u64>,
+) -> Option<LightningInvoiceTerms> {
     let (prefix, data) = invoice.rsplit_once('1')?;
     let amount = prefix.strip_prefix(network)?;
     let (digits, multiplier) = match amount.as_bytes().last()? {
@@ -84,14 +102,17 @@ pub(crate) fn terms(invoice: &str, hash_hex: &str, network: &str) -> Option<Ligh
             _ => (),
         }
     }
-    let mut id = [0_u8; 32];
-    hex::decode_to_slice(hash_hex, &mut id).ok()?;
-    if !fields.is_empty() || hash? != id {
+    let amount_millisats = tenths / 10;
+    let expiry = expiry.unwrap_or(3600);
+    if !fields.is_empty()
+        || approved_millisats.is_some_and(|maximum| amount_millisats > maximum || expiry == 0)
+    {
         return None;
     }
     Some(LightningInvoiceTerms {
-        amount_millisats: tenths / 10,
-        expires: created.checked_add(expiry.unwrap_or(3600))?,
+        amount_millisats,
+        payment_hash: hash?,
+        expires: created.checked_add(expiry)?,
     })
 }
 

@@ -360,14 +360,17 @@ fn saved_invoice_for_close(source: SavedInvoice) -> (Store<MemoryStorage>, B947A
     if lost_reply {
         assert_eq!(
             purchase.invoice_history_ids,
-            BTreeSet::from(["aabb".into()])
+            BTreeSet::from([fixtures::FIXTURE_PAYMENT_ID.into()])
         );
         assert!(purchase.invoice_history_at_ms.is_some());
     } else {
         assert!(purchase.invoice_history_ids.is_empty());
         assert!(purchase.invoice_history_at_ms.is_none());
     }
-    assert_eq!(s.procurement_view()["payment"]["id"], "aabb");
+    assert_eq!(
+        s.procurement_view()["payment"]["id"],
+        fixtures::FIXTURE_PAYMENT_ID
+    );
     (s, api)
 }
 

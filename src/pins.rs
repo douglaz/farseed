@@ -381,6 +381,7 @@ impl TryFrom<Value> for History {
                 vendor: match &value["vendor"] {
                     Value::Null => None,
                     vendor => {
+                        vendor.as_object()?;
                         let rental: Vendor = serde_json::from_value(vendor.clone()).ok()?;
                         if rental.provider.is_lnvps()
                             && !matches!(

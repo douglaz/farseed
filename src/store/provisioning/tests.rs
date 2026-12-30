@@ -414,7 +414,7 @@ impl Api for Fixture {
                 }
                 ("GET", "/api/v1/vm/11") => Ok(self.machines[0].clone()),
                 ("GET", "/api/v1/vm/12") => Ok(self.machines[1].clone()),
-                ("GET", "/api/v1/payment/aabb") => Ok(self.payments[0].clone()),
+                ("GET", fixtures::FIXTURE_PAYMENT_PATH) => Ok(self.payments[0].clone()),
                 ("GET", other) if self.any_vm_reads => {
                     let read = other.strip_prefix("/api/v1/vm/").and_then(|rest| {
                         let (vm, tail) = rest.split_once('/').unwrap_or((rest, ""));
@@ -1227,7 +1227,10 @@ fn provisioning_lost_create_and_invoice_reconcile_without_resend() {
             .contains("external payment")
     );
     assert_eq!(s.procurement_view()["vm_id"], 11);
-    assert_eq!(s.procurement_view()["payment"]["id"], "aabb");
+    assert_eq!(
+        s.procurement_view()["payment"]["id"],
+        fixtures::FIXTURE_PAYMENT_ID
+    );
     assert_eq!(api.count("POST /api/v1/vm"), 1);
     assert_eq!(
         api.count("GET /api/v1/vm/11/renew?method=lightning&intervals=1"),
@@ -1854,7 +1857,10 @@ fn provisioning_returned_registration_and_payment_append_uncertainty_preserves_n
                         .unwrap_err()
                         .contains("external payment")
                 );
-                assert_eq!(loaded.procurement_view()["payment"]["id"], "aabb");
+                assert_eq!(
+                    loaded.procurement_view()["payment"]["id"],
+                    fixtures::FIXTURE_PAYMENT_ID
+                );
             } else {
                 let result = block_on(loaded.procurement_resume(&mut api, false)).unwrap_err();
                 if landed {
@@ -2348,7 +2354,10 @@ fn provisioning_existing_paid_or_unpaid_initial_history_reuses_authoritative_quo
         payment["is_paid"] = json!(paid);
         api.payments.push(payment);
         let result = block_on(loaded.procurement_resume(&mut api, false));
-        assert_eq!(loaded.procurement_view()["payment"]["id"], "aabb");
+        assert_eq!(
+            loaded.procurement_view()["payment"]["id"],
+            fixtures::FIXTURE_PAYMENT_ID
+        );
         if paid {
             result.unwrap();
             assert!(loaded.poc_target("machine-a").is_some());
@@ -3008,7 +3017,7 @@ fn provisioning_origin_every_route_signed_and_bound_across_resume_reapproval() {
             "GET /api/v1/vm/11/payments?limit=100&offset=0",
             "GET /api/v1/vm/11/renew/quote?method=lightning&intervals=1",
             "GET /api/v1/vm/11/renew?method=lightning&intervals=1",
-            "GET /api/v1/payment/aabb",
+            &format!("GET {}", fixtures::FIXTURE_PAYMENT_PATH),
         ] {
             assert!(api.count(route) > 0, "route not covered: {route}");
         }
@@ -4130,7 +4139,10 @@ fn provisioning_close_replay_checks_recorded_time_statuses_and_finality() {
         terms: fixtures::billing_terms(),
     })))
     .unwrap();
-    for spelling in ["aabb", "AABB"] {
+    for spelling in [
+        fixtures::FIXTURE_PAYMENT_ID,
+        &fixtures::FIXTURE_PAYMENT_ID.to_ascii_uppercase(),
+    ] {
         let mut reused = fixtures::payment(12);
         reused["id"] = json!(spelling);
         assert!(
@@ -4189,7 +4201,7 @@ fn provisioning_missing_refresh_keeps_earlier_paid_reading() {
     for route in [
         "/api/v1/vm/11",
         "/api/v1/vm/11/payments?limit=100&offset=0",
-        "/api/v1/payment/aabb",
+        fixtures::FIXTURE_PAYMENT_PATH,
     ] {
         let (mut s, mut api) = associated_purchase();
         let saved_payment = route != "/api/v1/vm/11/payments?limit=100&offset=0";
@@ -4238,7 +4250,12 @@ fn poc_machine_payment_poll_reads_only_saved_payment_without_effects() {
     for _ in 0..3 {
         block_on(store.procurement_payment_check(&mut api)).unwrap();
     }
-    assert_eq!(&api.calls[before..], &["GET /api/v1/payment/aabb"; 3]);
+    assert_eq!(api.calls.len(), before + 3);
+    assert!(
+        api.calls[before..]
+            .iter()
+            .all(|call| call == &format!("GET {}", fixtures::FIXTURE_PAYMENT_PATH))
+    );
     assert_eq!(store.procurement.as_ref().unwrap().invoice, saved.invoice);
     assert_eq!(store.procurement.as_ref().unwrap().vm, saved.vm);
     assert!(store.procurement.as_ref().unwrap().target.is_none());
@@ -6692,7 +6709,10 @@ fn provisioning_check_after_unlock_runs_only_where_the_press_only_reads() {
     let (result, calls) = recovery_check(&mut s, &mut api);
     assert!(result.unwrap_err().contains("external payment"));
     assert_eq!(calls[0], "GET /api/v1/vm/11/payments?limit=100&offset=0");
-    assert_eq!(s.procurement_view()["payment"]["id"], "aabb");
+    assert_eq!(
+        s.procurement_view()["payment"]["id"],
+        fixtures::FIXTURE_PAYMENT_ID
+    );
     assert_eq!(
         api.count("GET /api/v1/vm/11/renew?method=lightning&intervals=1"),
         1
@@ -8028,7 +8048,7 @@ fn a_finished_purchase_keeps_its_relay_registration_until_the_relay_confirms_it(
 
 #[test]
 fn provisioning_accounts_and_purchases_coexist_in_either_provider_order() {
-    let fixture = Vendor::from_id("fixture").unwrap();
+    let fixture: Vendor = serde_json::from_value(json!("fixture")).unwrap();
     for (first, second) in [(Vendor::Lnvps, fixture), (fixture, Vendor::Lnvps)] {
         let mut store = ready();
         let mut api = Fixture::new(false);
@@ -8093,4 +8113,24 @@ fn provisioning_identifier_records_keep_text_and_legacy_numbers() {
         Vendor::Fixture.id(&text).unwrap(),
         ProviderId::Text("00011".into())
     );
+}
+
+#[test]
+fn provisioning_new_unpaid_invoice_is_validated_before_append() {
+    const RENEW: &str = "/api/v1/vm/11/renew?method=lightning&intervals=1";
+    let (mut store, mut api) = associated_purchase();
+    let mut old = fixtures::payment(11);
+    old["data"]["lightning"] = json!("lnbc1legacyinvoice");
+    api.read_values.insert(RENEW.into(), old.clone());
+    assert_eq!(
+        block_on(store.associate_payment(&mut api, true)).unwrap_err(),
+        INVOICE_TERMS_UNVERIFIED
+    );
+    assert!(store.procurement.as_ref().unwrap().payment.is_none());
+    let mut loaded = reopen(&store);
+    assert!(issue_invoice(&mut loaded, &mut api).is_err());
+    assert_eq!(api.count(&format!("GET {RENEW}")), 1);
+    let record = loaded.payment_record(old.clone(), api.clock);
+    commit(&mut loaded, record).unwrap();
+    assert_eq!(reopen(&loaded).procurement.unwrap().payment, Some(old));
 }

@@ -1,3 +1,4 @@
+import {fixturePaymentId} from './lightning-fixture.mjs';
 // Checks `scripts/reproduce-local.sh serve` options:
 // 1. without --machine-ssh (and with a build, which records the outputs for --no-build), the
 //    model-script control's access rule, validation and host safety;
@@ -231,7 +232,7 @@ async function purchase(page, serve, custom = null) {
   // The page draws after its report, so wait for the line.
   const quoteText = custom && await page.wait("(() => { const f = document.querySelector('#tau-provider-progress details[data-billing-details]'); if (f) f.open = true; return document.querySelector('#tau-provider-progress').innerText.split('\\n').find(line=>line.startsWith('Initial Lightning quote: ')); })()");
   await step(() => page.click('#tau-provider-invoice'));
-  await page.wait("reports.at(-1)?.procurement?.payment?.id==='aabb'");
+  await page.wait(`reports.at(-1)?.procurement?.payment?.id==="${fixturePaymentId}"`);
   if (custom) Object.assign(serve, {quoted, quoteText});
   await page.click('#fixture-pay');
   await page.wait("document.querySelector('#fixture-pay-status').textContent==='Synthetic payment recorded'");
