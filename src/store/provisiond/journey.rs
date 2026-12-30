@@ -37,6 +37,8 @@ pub(crate) struct Plan {
     create_key: String,
     #[serde(default)]
     activation_minimum_sats: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approved_deposit_sats: Option<u64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -281,6 +283,7 @@ impl<S: Storage> Store<S> {
                 .cloned(),
             create_key: provisioning::new_order_id()?,
             activation_minimum_sats,
+            approved_deposit_sats: Some(deposit_sats),
         };
         self.commit_journey(Journey::Approved(Box::new(plan)))
             .await?;
@@ -478,8 +481,11 @@ impl<S: Storage> Store<S> {
         } else {
             "approved"
         };
-        let approval =
-            (!p.disposed && p.endpoint.is_none() && p.failed.is_none()).then_some(&p.plan.approval);
+        let approval = (!p.disposed && p.endpoint.is_none() && p.failed.is_none()).then(|| {
+            let mut view = json!(&p.plan.approval);
+            view["deposit_sats"] = json!(p.plan.approved_deposit_sats);
+            view
+        });
         json!({"phase":phase,"approval":approval,"machines":self.owned_machines(account),
             "open_lost_order":open.then(|| json!({"key":key,"observed_at_ms":p.absent_at_ms.filter(|_| p.verified_absence)}))})
     }
@@ -907,6 +913,9 @@ impl<S: Storage> Store<S> {
         if let Some(view) = progress.as_mut()
             && !(credited && (initial || another_deposit))
         {
+            if view["phase"] == "funding" {
+                view["approved_deposit_sats"] = json!(plan.approved_deposit_sats);
+            }
             if !initial || !invoice_above(view, gap) {
                 return Ok(progress);
             }
@@ -916,9 +925,11 @@ impl<S: Storage> Store<S> {
                 return Ok(progress);
             }
         }
-        self.submit_deposit(api, origin, gap, now_ms)
-            .await
-            .map(Some)
+        let mut view = self.submit_deposit(api, origin, gap, now_ms).await?;
+        if view["phase"] == "funding" {
+            view["approved_deposit_sats"] = json!(plan.approved_deposit_sats);
+        }
+        Ok(Some(view))
     }
 
     fn paused_refusal(&self, key: &str, retry_sold_out: bool) -> Option<Value> {

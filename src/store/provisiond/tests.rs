@@ -1589,3 +1589,33 @@ fn provisiond_review_retained_endpoint_is_still_admitted() {
     let endpoint = serde_json::from_value(endpoint).unwrap();
     assert!(block_on(store.bind_first_contact(&endpoint)).is_ok());
 }
+
+#[test]
+fn provisiond_review_funding_shows_the_increase_from_approval() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    api.reply(200, json!({"offers":[offer()]}));
+    balance(&mut api, 200);
+    let approved =
+        block_on(store.provisiond_approve(&mut api, ORIGIN, approval("machine-a", 800))).unwrap();
+    assert_eq!(approved["deposit_sats"], 600);
+    let mut store = reopen(&store);
+    assert_eq!(
+        store.provisiond_status(ORIGIN)["approval"]["deposit_sats"],
+        600
+    );
+    balance(&mut api, 0);
+    api.reply(200, deposit());
+    let funding = block_on(store.provisiond_advance(
+        &mut api,
+        &mut IntroductionStub,
+        ORIGIN,
+        false,
+        false,
+        1000,
+    ))
+    .unwrap();
+    assert_eq!(funding["deposit"]["requested_sats"], 800);
+    assert_eq!(funding["approved_deposit_sats"], 600);
+}
