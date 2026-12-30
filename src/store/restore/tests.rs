@@ -133,7 +133,7 @@ fn the_list_holds_no_secret_and_names_only_what_reconnecting_needs() {
         assert!(!text.contains(&secret));
     }
     let value: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(value["body"]["version"], 10);
+    assert_eq!(value["body"]["version"], 1);
     assert_eq!(value["body"]["seed_id"], seed.id());
     let server = value["body"]["servers"][0].as_object().unwrap();
     let mut names: Vec<_> = server.keys().map(String::as_str).collect();
@@ -309,6 +309,19 @@ fn wrong_words_and_foreign_or_edited_lists_are_refused_before_anything_is_writte
             .unwrap()
             .contains("only where there is none")
     );
+}
+
+#[test]
+fn only_a_certificate_route_needs_the_later_list_version() {
+    let (_, _, code) = original();
+    let mut value: Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(&code[PREFIX.len()..]).unwrap()).unwrap();
+    value["body"]["servers"][0]["host_pins"]["pins"][0]["route"] = json!("attest_certificate");
+    for (number, accepted) in [(1, false), (10, true)] {
+        value["body"]["version"] = json!(number);
+        let code = format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode(value.to_string()));
+        assert_eq!(decode(&code).is_ok(), accepted, "version {number}");
+    }
 }
 
 #[test]

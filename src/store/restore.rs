@@ -20,9 +20,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The stable prefix of an exported server-list code.
 pub const PREFIX: &str = "farseed-servers-v1:";
-/// The version of the signed server-list payload, independent of the transport prefix.
-const VERSION: u32 = 10;
-const LEGACY_VERSION: u32 = 1;
+/// The version of the signed payload. Only a list that names a certificate route needs the later one,
+/// so a build that does not know that route still reads every other list.
+const VERSION: u32 = 1;
+const CERTIFICATE_VERSION: u32 = 10;
 /// The longest code read. A server is a few hundred bytes, so this is thousands of them.
 const MAX_CODE: usize = 1 << 20;
 
@@ -145,6 +146,18 @@ fn encode(seed: &Seed, body: Body) -> String {
     format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode(signed))
 }
 
+fn version(servers: &[Server]) -> u32 {
+    let certificate = servers
+        .iter()
+        .filter_map(|server| server.host_pins.as_ref())
+        .any(crate::pins::History::has_certificate);
+    if certificate {
+        CERTIFICATE_VERSION
+    } else {
+        VERSION
+    }
+}
+
 /// Reads a code strictly: the prefix, unpadded base64url, and exactly the members written.
 fn decode(code: &str) -> Result<Signed, String> {
     if code.is_empty() {
@@ -156,15 +169,7 @@ fn decode(code: &str) -> Result<Signed, String> {
     }
     let bytes = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| NOT_A_LIST)?;
     let signed: Signed = serde_json::from_slice(&bytes).map_err(|_| NOT_A_LIST)?;
-    if signed.body.version != VERSION
-        && (signed.body.version != LEGACY_VERSION
-            || signed.body.servers.iter().any(|server| {
-                server
-                    .host_pins
-                    .as_ref()
-                    .is_some_and(crate::pins::History::has_certificate)
-            }))
-    {
+    if signed.body.version != version(&signed.body.servers) {
         return Err(NOT_A_LIST.into());
     }
     Ok(signed)
@@ -308,7 +313,7 @@ impl<S: Storage> Store<S> {
             })
             .collect();
         let body = Body {
-            version: VERSION,
+            version: version(&servers),
             seed_id: seed.id(),
             allocation: allocation.export(),
             servers,
