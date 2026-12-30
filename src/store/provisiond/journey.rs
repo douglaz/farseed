@@ -620,7 +620,15 @@ impl<S: Storage> Store<S> {
                 p
             }
             Journey::Failed { origin, operation } => {
-                let mut p = self.purchase_for(origin)?.clone();
+                let key = operation["idempotency_key"].as_str().ok_or(REFUSED)?;
+                let mut p = self
+                    .provisiond_owned
+                    .values()
+                    .find(|purchase| {
+                        purchase.plan.origin == *origin && purchase.plan.create_key == key
+                    })
+                    .map_or_else(|| self.purchase_for(origin), Ok)?
+                    .clone();
                 if p.failed.is_some()
                     || p.endpoint.is_some()
                     || operation["status"] != "failed"
@@ -641,7 +649,10 @@ impl<S: Storage> Store<S> {
                 machine_view,
                 endpoint,
             } => {
-                let mut p = self.purchase_for(origin)?.clone();
+                let mut p = self
+                    .purchase_for_id(origin, machine)
+                    .or_else(|_| self.purchase_for(origin))?
+                    .clone();
                 let accepted = self.accepted_create(&p.plan);
                 if p.failed.is_some()
                     || p.endpoint.is_some()
@@ -748,10 +759,15 @@ impl<S: Storage> Store<S> {
             }
             _ => {}
         }
-        if matches!(change, Journey::Gone { .. } | Journey::DeleteIntent(_))
-            && self
-                .purchase_for(&next.plan.origin)
-                .is_ok_and(|current| current.approved_at != next.approved_at)
+        if matches!(
+            change,
+            Journey::Gone { .. }
+                | Journey::DeleteIntent(_)
+                | Journey::Endpoint { .. }
+                | Journey::Failed { .. }
+        ) && self
+            .purchase_for(&next.plan.origin)
+            .is_ok_and(|current| current.approved_at != next.approved_at)
         {
             let id = next.vendor_machine.as_ref().ok_or(REFUSED)?;
             self.provisiond_owned
@@ -816,7 +832,7 @@ impl<S: Storage> Store<S> {
 
     fn accepted_create(&self, plan: &Plan) -> Option<&Value> {
         self.accepted(&plan.create_key).or_else(|| {
-            self.purchase_for(&plan.origin)
+            self.purchase_for_entry(&plan.origin, &plan.approval.machine)
                 .ok()
                 .filter(|p| p.plan.create_key == plan.create_key)?
                 .late_operation
@@ -1158,7 +1174,13 @@ impl<S: Storage> Store<S> {
                 pin: String::new(),
             });
         let id = provisiond::id(&machine["id"]).ok_or(REFUSED)?;
-        if endpoint.is_some() || self.purchase_for(origin)?.vendor_machine.as_deref() != Some(id) {
+        if endpoint.is_some()
+            || self
+                .purchase_for_entry(origin, &plan.approval.machine)?
+                .vendor_machine
+                .as_deref()
+                != Some(id)
+        {
             self.commit_journey(Journey::Endpoint {
                 origin: origin.clone(),
                 machine: id.into(),
@@ -1211,9 +1233,17 @@ impl<S: Storage> Store<S> {
             .dispatch
             .approved_entries
             .get(&target.machine)
-            .is_some_and(|machine| machine.approved.entry.vendor == "provisiond")
-            && !self.provisiond_purchases.values().any(|purchase| {
-                purchase.gone.is_none() && purchase.endpoint.as_ref() == Some(target)
+            .filter(|machine| machine.approved.entry.vendor == "provisiond")
+            .is_some_and(|machine| {
+                !self
+                    .provisiond_purchases
+                    .values()
+                    .chain(self.provisiond_owned.values())
+                    .any(|purchase| {
+                        purchase.plan.identity == machine.approved.identity
+                            && purchase.gone.is_none()
+                            && purchase.endpoint.as_ref() == Some(target)
+                    })
             })
         {
             return Err(REFUSED.into());
@@ -1221,6 +1251,7 @@ impl<S: Storage> Store<S> {
         Ok(())
     }
 
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) async fn provisiond_advance(
         &mut self,
         api: &mut impl Transport,
@@ -1230,8 +1261,32 @@ impl<S: Storage> Store<S> {
         another_deposit: bool,
         now_ms: u64,
     ) -> Result<Value, String> {
+        self.provisiond_advance_named(
+            api,
+            intro,
+            (origin, None),
+            retry_sold_out,
+            another_deposit,
+            now_ms,
+        )
+        .await
+    }
+
+    pub(crate) async fn provisiond_advance_named(
+        &mut self,
+        api: &mut impl Transport,
+        intro: &mut impl Introduction<S>,
+        (origin, machine): (&str, Option<&str>),
+        retry_sold_out: bool,
+        another_deposit: bool,
+        now_ms: u64,
+    ) -> Result<Value, String> {
         self.procurement_ready()?;
-        let p = self.purchase_for(origin)?.clone();
+        let p = match machine {
+            Some(entry) => self.purchase_for_entry(origin, entry)?,
+            None => self.purchase_for(origin)?,
+        }
+        .clone();
         if let Some((machine, at)) = &p.gone {
             return Ok(gone_view(machine, *at));
         }

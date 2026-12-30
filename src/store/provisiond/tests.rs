@@ -1559,3 +1559,25 @@ fn provisiond_review_disposed_unsent_delete_uses_a_new_intent() {
     assert_eq!(store.dispatch.call_ids().len(), 2);
     assert_ne!(store.dispatch.call_ids()[1], call);
 }
+
+#[test]
+fn provisiond_review_retained_endpoint_is_still_admitted() {
+    let (mut store, mut api, endpoint) = review_pending_handover();
+    approve(&mut store, &mut api, "machine-b");
+    let mut store = reopen(&store);
+    let result = block_on(store.provisiond_advance_named(
+        &mut api,
+        &mut IntroductionStub,
+        (ORIGIN, Some("machine-a")),
+        false,
+        false,
+        4000,
+    ))
+    .unwrap();
+    assert_eq!(result["endpoint"], endpoint);
+    let mut wrong = endpoint.clone();
+    wrong["host"] = json!("192.0.2.9");
+    assert!(block_on(store.bind_first_contact(&serde_json::from_value(wrong).unwrap())).is_err());
+    let endpoint = serde_json::from_value(endpoint).unwrap();
+    assert!(block_on(store.bind_first_contact(&endpoint)).is_ok());
+}

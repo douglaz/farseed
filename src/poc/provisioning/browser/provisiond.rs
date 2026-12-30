@@ -70,6 +70,7 @@ enum Action {
         plan: Approval,
     },
     Advance {
+        machine: Option<String>,
         #[serde(default)]
         retry_sold_out: bool,
         #[serde(default)]
@@ -417,14 +418,15 @@ pub async fn provisiond_request(origin: String, request: String) -> Result<Strin
         }
         Action::Approve { plan } => store.provisiond_approve(&mut api, &origin, plan).await?,
         Action::Advance {
+            machine,
             retry_sold_out,
             another_deposit,
         } => {
             store
-                .provisiond_advance(
+                .provisiond_advance_named(
                     &mut api,
                     &mut CertificateIntroduction,
-                    &origin,
+                    (&origin, machine.as_deref()),
                     retry_sold_out,
                     another_deposit,
                     js_sys::Date::now() as u64,
