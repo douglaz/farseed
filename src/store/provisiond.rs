@@ -4,6 +4,8 @@ use crate::poc::provisioning::{REFUSED, provider_origin, provisiond};
 use sha2::{Digest, Sha256};
 
 mod journey;
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) use journey::DeleteApproval;
 pub(crate) use journey::Journey;
 pub(super) use journey::Purchase;
 #[cfg(target_arch = "wasm32")]
@@ -205,6 +207,14 @@ impl<S: Storage> Store<S> {
         {
             self.provisiond_latest_deposits
                 .insert(intent.origin.clone(), intent.key.clone());
+        }
+        if matches!(record, Record::Refused { .. })
+            && attempt.intent.mutation == provisiond::Mutation::Delete
+            && !attempt.earlier_unanswered
+            && let Some(call) =
+                self.provisiond_delete_call(&attempt.intent.origin, &attempt.intent.key)
+        {
+            self.dispatch.refuse_provisiond_delete(call);
         }
         self.provisiond_attempts
             .insert(attempt.intent.key.clone(), attempt);
@@ -839,6 +849,11 @@ impl<S: Storage> Store<S> {
         now_ms: u64,
     ) -> Result<Value, String> {
         self.procurement_ready()?;
+        if let Read::Machine { id } = &read
+            && let Some(gone) = self.provisiond_saved_gone(origin, id)
+        {
+            return Ok(gone);
+        }
         let account = self.spending_account(origin)?;
         if self.is_closed(account) {
             return Ok(self.closed_view(account));

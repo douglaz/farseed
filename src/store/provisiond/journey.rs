@@ -5,6 +5,9 @@ use crate::dispatch::{
 };
 use crate::poc::targets::TargetRecord;
 use provisiond::{Mutation, Refusal, Transport};
+mod deletion;
+pub(crate) use deletion::DeleteApproval;
+use deletion::DeletionIntent;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -54,6 +57,13 @@ pub(crate) enum Journey {
         operation: Option<Value>,
         machine: Option<Value>,
     },
+    DeleteIntent(Box<DeletionIntent>),
+    Gone {
+        origin: String,
+        machine: Value,
+        operation: Option<Value>,
+        observed_at_ms: u64,
+    },
     Failed {
         origin: String,
         operation: Value,
@@ -73,6 +83,8 @@ pub(in crate::store) struct Purchase {
     failed: Option<Value>,
     endpoint: Option<TargetRecord>,
     vendor_machine: Option<String>,
+    deleting: Option<(String, u64)>,
+    gone: Option<(Value, u64)>,
     approved_at: u64,
     absent_at_ms: Option<u64>,
     disposed: bool,
@@ -335,7 +347,11 @@ impl<S: Storage> Store<S> {
             && p.late_machine.is_none()
             && p.late_operation.is_none()
             && attempt.is_some_and(order_unresolved);
-        let phase = if p.endpoint.is_some() {
+        let phase = if p.gone.is_some() {
+            "gone"
+        } else if p.deleting.is_some() {
+            "deleting"
+        } else if p.endpoint.is_some() {
             "first_contact"
         } else if p.failed.is_some() {
             "failed"
@@ -394,6 +410,8 @@ impl<S: Storage> Store<S> {
                     failed: None,
                     endpoint: None,
                     vendor_machine: None,
+                    deleting: None,
+                    gone: None,
                     approved_at: number,
                     absent_at_ms: None,
                     disposed: false,
@@ -448,6 +466,30 @@ impl<S: Storage> Store<S> {
                 p.absent_at_ms = None;
                 p.late_operation = operation.clone();
                 p.late_machine = machine.clone();
+                p
+            }
+            Journey::DeleteIntent(deletion) => {
+                let mut p = self.purchase_for(&deletion.origin)?.clone();
+                self.check_delete_intent(number, &p, deletion)?;
+                p.deleting = Some((deletion.key.clone(), number));
+                p
+            }
+            Journey::Gone {
+                origin,
+                machine,
+                operation,
+                observed_at_ms,
+            } => {
+                let mut p = self.purchase_for(origin)?.clone();
+                if p.gone.is_some() || !p.same_machine(machine) || machine["state"] != "deleted" {
+                    return Err(REFUSED.into());
+                }
+                if let Some(operation) = operation
+                    && !self.confirmed_delete(&p, operation)
+                {
+                    return Err(REFUSED.into());
+                }
+                p.gone = Some((machine.clone(), *observed_at_ms));
                 p
             }
             Journey::Failed { origin, operation } => {
@@ -532,15 +574,27 @@ impl<S: Storage> Store<S> {
         change: &Journey,
     ) -> Result<(), String> {
         let next = self.project_journey(number, change)?;
-        if let Journey::Approved(plan) = change {
-            let (mut dispatch, allocation) = self.apply_plan(plan)?;
-            dispatch
-                .poc_approvals
-                .insert(plan.approval.machine.clone(), number);
-            self.dispatch = dispatch;
-            self.allocation = Some(allocation);
-        } else if let Journey::EarlierOrder { origin, .. } = change {
-            self.dispatch = self.restore_purchase_entry(origin, &next)?;
+        match change {
+            Journey::Approved(plan) => {
+                let (mut dispatch, allocation) = self.apply_plan(plan)?;
+                dispatch
+                    .poc_approvals
+                    .insert(plan.approval.machine.clone(), number);
+                self.dispatch = dispatch;
+                self.allocation = Some(allocation);
+            }
+            Journey::EarlierOrder { origin, .. } => {
+                self.dispatch = self.restore_purchase_entry(origin, &next)?;
+            }
+            Journey::Endpoint { .. } => self.provisiond_contact_mapping(&next)?,
+            Journey::DeleteIntent(deletion) => {
+                self.dispatch
+                    .operation_intent(number, deletion.intent.clone())?;
+            }
+            Journey::Gone { operation, .. } => {
+                self.apply_provisiond_gone(number, &next, operation.is_some())?
+            }
+            _ => {}
         }
         self.provisiond_purchases
             .insert(next.plan.origin.clone(), next);
@@ -557,6 +611,7 @@ impl<S: Storage> Store<S> {
             Journey::EarlierOrder { origin, .. } => {
                 self.restore_purchase_entry(origin, &next)?;
             }
+            Journey::Endpoint { .. } => self.check_provisiond_contact_mapping(&next)?,
             _ => {}
         }
         let event = Event::ProvisiondPurchase(change);
@@ -925,63 +980,15 @@ impl<S: Storage> Store<S> {
         Ok(json!({"phase":"first_contact","endpoint":endpoint}))
     }
 
-    pub(crate) async fn provisiond_machine_status(
-        &mut self,
-        api: &mut impl Transport,
-        origin: &str,
-        entry: &str,
-        now_ms: u64,
-    ) -> Result<Value, String> {
-        let purchase = self.purchase_for(origin)?.clone();
-        let account = self.spending_account(origin)?;
-        if purchase.plan.approval.machine != entry || purchase.plan.account != account.scope {
-            return Err(REFUSED.into());
-        }
-        let machine_id = purchase
-            .vendor_machine
-            .as_deref()
-            .or_else(|| {
-                purchase
-                    .late_machine
-                    .as_ref()
-                    .and_then(|row| provisiond::id(&row["id"]))
-            })
-            .or_else(|| {
-                self.accepted_create(&purchase.plan)
-                    .and_then(|op| provisiond::id(&op["machine_id"]))
-            })
-            .map(str::to_owned);
-        let machine_read_at = machine_id.is_some();
-        let machine = if let Some(id) = machine_id {
-            self.provisiond_read_at(api, origin, Read::Machine { id }, now_ms)
-                .await?
-        } else {
-            Value::Null
-        };
-        if (!machine["provider_account"].is_null()
-            && machine["provider_account"] != purchase.plan.approval.offer["provider_account"])
-            || (!machine["region"].is_null() && machine["region"] != purchase.plan.approval.region)
-        {
-            return Err(REFUSED.into());
-        }
-        let machine_read_at = machine_read_at.then(|| observed_now(now_ms));
-        let balance = self
-            .provisiond_read_at(api, origin, Read::Balance, now_ms)
-            .await?;
-        let phase = match machine["state"].as_str() {
-            Some("deleted") => "gone",
-            Some("cancellation_scheduled") => "deletion_accepted",
-            Some(state @ ("running" | "stopped" | "creating" | "failed")) => state,
-            _ => machine["phase"].as_str().unwrap_or("unknown"),
-        };
-        let reads = [&machine, &balance];
-        let suspended = reads.iter().any(|read| read["refused"] == "suspended");
-        let halted = reads.iter().find_map(|read| read["refused"].get("halted"));
-        Ok(
-            json!({"phase":phase,"machine":machine,"machine_read_at_ms":machine_read_at,
-            "balance":balance,"balance_read_at_ms":observed_now(now_ms),
-            "account_suspended":suspended.then_some(true),"provider_halted":halted}),
-        )
+    pub(super) fn provisiond_delete_call(&self, origin: &str, key: &str) -> Option<u64> {
+        let (current, call) = self.purchase_for(origin).ok()?.deleting.as_ref()?;
+        (current == key).then_some(*call)
+    }
+
+    pub(super) fn provisiond_saved_gone(&self, origin: &str, id: &str) -> Option<Value> {
+        let purchase = self.purchase_for(origin).ok()?;
+        let (machine, at) = purchase.gone.as_ref()?;
+        (purchase.vendor_machine.as_deref() == Some(id)).then(|| gone_view(machine, *at))
     }
 
     pub(in crate::store) fn check_provisiond_endpoint(
@@ -993,10 +1000,9 @@ impl<S: Storage> Store<S> {
             .approved_entries
             .get(&target.machine)
             .is_some_and(|machine| machine.approved.entry.vendor == "provisiond")
-            && !self
-                .provisiond_purchases
-                .values()
-                .any(|purchase| purchase.endpoint.as_ref() == Some(target))
+            && !self.provisiond_purchases.values().any(|purchase| {
+                purchase.gone.is_none() && purchase.endpoint.as_ref() == Some(target)
+            })
         {
             return Err(REFUSED.into());
         }
@@ -1014,6 +1020,9 @@ impl<S: Storage> Store<S> {
     ) -> Result<Value, String> {
         self.procurement_ready()?;
         let p = self.purchase_for(origin)?.clone();
+        if let Some((machine, at)) = &p.gone {
+            return Ok(gone_view(machine, *at));
+        }
         if let Some(endpoint) = p.endpoint {
             return Ok(json!({"phase":"first_contact","endpoint":endpoint}));
         }
@@ -1125,6 +1134,10 @@ impl<S: Storage> Store<S> {
         )
         .await
     }
+}
+
+fn gone_view(machine: &Value, at: u64) -> Value {
+    json!({"phase":"gone","machine":machine,"machine_read_at_ms":at})
 }
 
 fn order_unresolved(attempt: &Attempt) -> bool {

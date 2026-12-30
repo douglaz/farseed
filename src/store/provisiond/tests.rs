@@ -1031,3 +1031,78 @@ fn provisiond_late_disposed_order_prevents_a_second_create() {
         "operation"
     );
 }
+
+#[test]
+fn provisiond_lost_delete_stops_contact_only_after_exact_deletion_evidence() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    approve(&mut store, &mut api, "machine-a");
+    balance(&mut api, 800);
+    api.reply(200, json!({"offers":[offer()]}));
+    api.operation_status = Some("queued");
+    let advance = |store: &mut Store<MemoryStorage>, api: &mut Script| {
+        block_on(store.provisiond_advance(api, &mut IntroductionStub, ORIGIN, false, false, 1000))
+            .unwrap()
+    };
+    advance(&mut store, &mut api);
+    let order = api.requests.last().unwrap().2.clone().unwrap();
+    let machine = |state| {
+        json!({"id":MACHINE,"state":state,"public_ips":["192.0.2.8"],
+        "provider_account":"lab","region":"reg","committed_sats":0,"end_reason":"customer"})
+    };
+    api.reply(200, operation(&order, "succeeded"));
+    api.reply(200, machine("running"));
+    assert_eq!(advance(&mut store, &mut api)["phase"], "first_contact");
+
+    let approve_delete = |id: &str| DeleteApproval {
+        machine: "machine-a".into(),
+        vendor_id: id.into(),
+        acknowledge_destruction: true,
+        abandon_unfinished: true,
+        session: None,
+        modes: vec![],
+    };
+    let before = api.requests.len();
+    assert!(block_on(store.provisiond_delete(&mut api, ORIGIN, approve_delete(OP), 2000)).is_err());
+    assert_eq!(api.requests.len(), before);
+    api.replies.push_back(None);
+    let view =
+        block_on(store.provisiond_delete(&mut api, ORIGIN, approve_delete(MACHINE), 2000)).unwrap();
+    assert_eq!(view["unknown"], true);
+
+    let mut store = reopen(&store);
+    api.reply(200, json!({"operations":[],"next_cursor":"cut"}));
+    api.replies.push_back(None);
+    api.reply(200, machine("stopped"));
+    balance(&mut api, 800);
+    let view =
+        block_on(store.provisiond_machine_status(&mut api, ORIGIN, "machine-a", 2100)).unwrap();
+    assert_eq!(view["deletion"]["phase"], "deletion_unknown");
+    assert_eq!(view["phase"], "stopped");
+
+    api.reply(200, json!({"operations":[],"next_cursor":null}));
+    api.reply(200, machine("deleted"));
+    balance(&mut api, 800);
+    let view =
+        block_on(store.provisiond_machine_status(&mut api, ORIGIN, "machine-a", 2200)).unwrap();
+    assert_eq!(view["phase"], "gone");
+    let mut store = reopen(&store);
+    let read =
+        block_on(store.provisiond_read(&mut api, ORIGIN, Read::Machine { id: MACHINE.into() }))
+            .unwrap();
+    assert_eq!(read["machine"]["end_reason"], "customer");
+    assert_eq!(
+        store
+            .dispatch
+            .check_contact(&crate::dispatch::Target::Entry("machine-a".into())),
+        Err(crate::dispatch::RequestRefusal::Deleted)
+    );
+    assert_eq!(
+        api.requests
+            .iter()
+            .filter(|r| r.0.ends_with("/actions/delete"))
+            .count(),
+        1
+    );
+}

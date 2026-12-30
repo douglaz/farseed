@@ -2,8 +2,8 @@
 use super::*;
 use crate::poc::provisioning::provisiond::{Transport, WireReply, quote};
 use crate::store::provisiond::{
-    Approval, CertificateIntroduction, ENROLMENT_UNKNOWN, Enrollment, INVITATION_REFUSED,
-    RECOVERY_REJECTED, Read,
+    Approval, CertificateIntroduction, DeleteApproval, ENROLMENT_UNKNOWN, Enrollment,
+    INVITATION_REFUSED, RECOVERY_REJECTED, Read,
 };
 
 thread_local! {
@@ -46,6 +46,9 @@ enum Action {
     Status,
     MachineStatus {
         machine: String,
+    },
+    Delete {
+        approval: DeleteApproval,
     },
     Read {
         request: Read,
@@ -358,6 +361,11 @@ pub async fn provisiond_request(origin: String, request: String) -> Result<Strin
         Action::MachineStatus { machine } => {
             store
                 .provisiond_machine_status(&mut api, &origin, &machine, js_sys::Date::now() as u64)
+                .await?
+        }
+        Action::Delete { approval } => {
+            store
+                .provisiond_delete(&mut api, &origin, approval, js_sys::Date::now() as u64)
                 .await?
         }
         Action::Read {

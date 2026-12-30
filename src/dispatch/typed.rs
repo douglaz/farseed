@@ -651,6 +651,16 @@ impl Dispatch {
         Ok(())
     }
 
+    pub(crate) fn refuse_provisiond_delete(&mut self, call: u64) {
+        if let Some(row) = self.typed_calls.get_mut(&call)
+            && row.intent.operation == Operation::Destroy
+            && row.state == CallState::Unresolved
+        {
+            row.state = CallState::NoEffect;
+            self.resolved(call);
+        }
+    }
+
     /// Capture before contact, not when a delayed status response arrives.
     pub fn observation(
         &self,
