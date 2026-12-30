@@ -37,6 +37,54 @@ fn expire(store: &mut Store<MemoryStorage>) -> Zeroizing<String> {
 }
 
 #[test]
+fn certificate_user_data_is_redacted_as_opaque_text() {
+    let (_, mut store, _) = fresh();
+    let data = block_on(store.prepare_host_certificate(MACHINE)).unwrap();
+    assert!(store.check_output_bytes(data.as_bytes()).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "writes a disposable cloud guest's synthetic NoCloud fixture"]
+fn write_certificate_cloud_guest_seed() {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let out = std::path::PathBuf::from(std::env::var_os("FARSEED_CERT_CLOUD_SEED").unwrap());
+    let (storage, mut store, _) = fresh();
+    let data = block_on(store.prepare_host_certificate(MACHINE)).unwrap();
+    let vault = out.join("vault");
+    std::fs::create_dir(&vault).unwrap();
+    for (name, bytes) in storage.files() {
+        std::fs::write(vault.join(name), bytes).unwrap();
+    }
+    let binding = store.certificate_binding(MACHINE).unwrap();
+    let key = store
+        .seed()
+        .unwrap()
+        .attest_authority_key(binding.identity.derivation_version, binding.identity.index)
+        .unwrap();
+    let public = PublicKey::new(public::Ed25519PublicKey(key.public_key()).into(), "");
+    std::fs::write(out.join("authority.pub"), public.to_openssh().unwrap()).unwrap();
+    let mut secret = std::fs::OpenOptions::new();
+    secret.write(true).create_new(true).mode(0o600);
+    secret
+        .open(out.join("user-data"))
+        .unwrap()
+        .write_all(data.as_bytes())
+        .unwrap();
+    secret
+        .open(out.join("client"))
+        .unwrap()
+        .write_all(
+            client_key(&store)
+                .to_openssh(ssh_key::LineEnding::LF)
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
+}
+
+#[test]
 fn certificate_introduction_is_public_and_a_deadline_cannot_reopen() {
     let (storage, mut store, extra) = fresh();
     let data = expire(&mut store);
@@ -51,6 +99,11 @@ fn certificate_introduction_is_public_and_a_deadline_cannot_reopen() {
         Err(pins::Refused::Introduction(Refusal::Expired))
     );
     let mut store = reopen(store.storage(), extra);
+    let binding = store.certificate_binding(MACHINE).unwrap();
+    assert!(
+        matches!(store.introduction(&binding).unwrap().state, State::Expired),
+        "unlock must replay expiration before another clock check"
+    );
     assert_eq!(
         block_on(store.host_certificate_open(MACHINE)),
         Err(pins::Refused::Introduction(Refusal::Expired))
@@ -178,7 +231,7 @@ impl client::Handler for HostCheck {
 
 type Connection = Result<client::Handle<HostCheck>, russh::Error>;
 
-async fn exchange(server: &Sshd, sender: &mpsc::UnboundedSender<Request>) -> Connection {
+async fn exchange(address: &str, sender: &mpsc::UnboundedSender<Request>) -> Connection {
     let config = client::Config {
         preferred: russh::Preferred {
             host_key_certificates: std::borrow::Cow::Borrowed(&[
@@ -191,26 +244,29 @@ async fn exchange(server: &Sshd, sender: &mpsc::UnboundedSender<Request>) -> Con
         },
         ..Default::default()
     };
-    let stream = tokio::net::TcpStream::connect(&server.address).await?;
+    let stream = tokio::net::TcpStream::connect(address).await?;
     client::connect_stream(Arc::new(config), stream, HostCheck(sender.clone())).await
 }
 
 async fn check(
     store: &mut Store<MemoryStorage>,
     receiver: &mut mpsc::UnboundedReceiver<Request>,
-) -> Verdict {
+) -> (Verdict, String, bool) {
     let (key, cert, reply) = receiver.recv().await.unwrap();
     let verdict = store
         .check_server_host_key(MACHINE, &key, cert.as_ref())
         .await;
     reply.send(verdict.clone()).unwrap();
-    verdict
+    (verdict, key, cert.is_some())
 }
 
-async fn handshake(store: &mut Store<MemoryStorage>, server: &Sshd) -> (Connection, Verdict) {
+async fn handshake(
+    store: &mut Store<MemoryStorage>,
+    address: &str,
+) -> (Connection, (Verdict, String, bool)) {
     let (send, mut receive) = mpsc::unbounded_channel();
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        tokio::join!(exchange(server, &send), check(store, &mut receive))
+        tokio::join!(exchange(address, &send), check(store, &mut receive))
     })
     .await
     .expect("sshd must present its key and complete the exchange")
@@ -221,6 +277,41 @@ fn runtime() -> tokio::runtime::Runtime {
         .enable_all()
         .build()
         .unwrap()
+}
+
+#[test]
+#[ignore = "checks and saves the host pin of a disposable NoCloud guest"]
+fn accept_certificate_cloud_guest_pin() {
+    let out = std::path::PathBuf::from(std::env::var_os("FARSEED_CERT_CLOUD_SEED").unwrap());
+    let mut store = reopen(
+        &MemoryStorage::with_files(
+            std::fs::read_dir(out.join("vault"))
+                .unwrap()
+                .map(|entry| {
+                    let entry = entry.unwrap();
+                    (
+                        entry.file_name().into_string().unwrap(),
+                        std::fs::read(entry.path()).unwrap(),
+                    )
+                })
+                .collect(),
+        ),
+        0,
+    );
+    let address = std::env::var("FARSEED_CERT_CLOUD_ADDRESS").unwrap();
+    let (connection, (verdict, fingerprint, certified)) =
+        runtime().block_on(handshake(&mut store, &address));
+    assert!(connection.is_ok() && certified);
+    assert_eq!(verdict, Ok(()));
+    for (name, bytes) in store.storage.files() {
+        std::fs::write(out.join("vault").join(name), bytes).unwrap();
+    }
+    let mut reopened = reopen(store.storage(), 0);
+    assert_eq!(
+        block_on(reopened.check_host_key(MACHINE, System::Installed, &fingerprint)),
+        Ok(())
+    );
+    std::fs::write(out.join("fingerprint"), fingerprint).unwrap();
 }
 
 #[test]
@@ -247,7 +338,7 @@ fn certificate_refusals_against_sshd() {
             block_on(store.prepare_host_certificate(MACHINE)).unwrap()
         };
         let sshd = Sshd::boot(&image, &data, variant);
-        let (result, verdict) = runtime().block_on(handshake(&mut store, &sshd));
+        let (result, (verdict, _, _)) = runtime().block_on(handshake(&mut store, &sshd.address));
         assert_eq!(verdict, wanted, "{variant}");
         assert!(matches!(result, Err(russh::Error::UnknownKey)), "{variant}");
         assert!(store.host_pins().model_pin(MACHINE).is_none(), "{variant}");
@@ -268,15 +359,19 @@ fn certificate_race_restart_and_first_session_against_sshd() {
     let winner = runtime.block_on(async {
         let (send, mut receive) = mpsc::unbounded_channel();
         let two = async {
-            let first = check(&mut store, &mut receive).await;
-            let second = check(&mut store, &mut receive).await;
+            let first = check(&mut store, &mut receive).await.0;
+            let second = check(&mut store, &mut receive).await.0;
             assert_eq!(
                 (first, second),
                 (Ok(()), Err(pins::Refused::Halted(Halt::Mismatch)))
             );
         };
         let (a, b, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            tokio::join!(exchange(&first, &send), exchange(&other, &send), two)
+            tokio::join!(
+                exchange(&first.address, &send),
+                exchange(&other.address, &send),
+                two
+            )
         })
         .await
         .unwrap();
@@ -295,10 +390,11 @@ fn certificate_race_restart_and_first_session_against_sshd() {
     assert!(history.has_certificate());
     history.validate(&history.pins[0].keys[0]).unwrap();
     runtime.block_on(async {
-        let (refused, verdict) = handshake(&mut store, loser).await;
+        let (refused, (verdict, _, _)) = handshake(&mut store, &loser.address).await;
         assert!(refused.is_err());
         assert_eq!(verdict, Err(pins::Refused::Halted(Halt::Mismatch)));
-        let (accepted, verdict) = handshake(&mut store, winner).await;
+        let (accepted, (verdict, _, certified)) = handshake(&mut store, &winner.address).await;
+        assert!(certified);
         verdict.unwrap();
         let mut ssh = accepted.unwrap();
         let auth = ssh
@@ -341,7 +437,15 @@ fn certificate_race_restart_and_first_session_against_sshd() {
     winner.bare();
     let mut store = reopen(store.storage(), extra);
     assert!(store.host_certificate_removal(MACHINE).is_none());
-    assert!(runtime.block_on(handshake(&mut store, winner)).0.is_ok());
+    let (reconnected, (verdict, fingerprint, certified)) =
+        runtime.block_on(handshake(&mut store, &winner.address));
+    assert!(reconnected.is_ok());
+    assert_eq!(verdict, Ok(()));
+    assert!(
+        !certified,
+        "reconnect still offered a host certificate after cleanup"
+    );
+    assert_eq!(fingerprint, history.pins[0].keys[0]);
 
     block_on(store.observe_host_pin(crate::pins::Event::Reinstall {
         machine: MACHINE.into(),
@@ -352,6 +456,6 @@ fn certificate_race_restart_and_first_session_against_sshd() {
     assert!(retired.has_certificate());
     assert!(retired.pins[0].installation < retired.installation);
     assert_eq!(block_on(store.host_certificate_open(MACHINE)), Ok(false));
-    let (_, verdict) = runtime.block_on(handshake(&mut store, loser));
+    let (_, (verdict, _, _)) = runtime.block_on(handshake(&mut store, &loser.address));
     assert_eq!(verdict, Err(pins::Refused::Halted(Halt::NoPin)));
 }

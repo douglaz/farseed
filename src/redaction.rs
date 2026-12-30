@@ -309,10 +309,19 @@ impl SeedKeyCache {
             })
             .collect::<Result<_, _>>()
             .map_err(|_| crate::poc::wait::DERIVATION.to_string())?;
+        let escaped_authorities = authority_files
+            .iter()
+            .map(|file| serde_json::to_string(file.as_str()).map(Zeroizing::new))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| crate::poc::wait::DERIVATION.to_string())?;
         let matcher = Matcher::new(|| {
             keys.iter()
                 .map(|key| key.bytes())
                 .chain(authority_files.iter().map(|file| file.as_bytes()))
+                .chain(escaped_authorities.iter().map(|file| {
+                    let bytes = file.as_bytes();
+                    &bytes[1..bytes.len() - 1]
+                }))
         });
         let mut current_identities = Vec::with_capacity(identities().count());
         current_identities.extend(identities().cloned());
