@@ -154,7 +154,8 @@ impl<S: Storage> Store<S> {
     }
 
     fn replaceable_delete(&self, p: &Purchase, key: &str, call: u64) -> bool {
-        self.clear_delete_refusal(key)
+        p.delete_failed.is_some()
+            || self.clear_delete_refusal(key)
             || match self.provisiond_attempts.get(key) {
                 None => self
                     .dispatch
@@ -222,8 +223,12 @@ impl<S: Storage> Store<S> {
     }
 
     pub(super) fn confirmed_delete(&self, p: &Purchase, operation: &Value) -> bool {
+        self.terminal_delete(p, operation, "succeeded")
+    }
+
+    pub(super) fn terminal_delete(&self, p: &Purchase, operation: &Value, status: &str) -> bool {
         p.deleting.as_ref().is_some_and(|(key, _)| {
-            operation["status"] == "succeeded"
+            operation["status"] == status
                 && self.delete_operation_matches(p, key, operation)
                 && self
                     .accepted(key)
@@ -412,6 +417,9 @@ impl<S: Storage> Store<S> {
         let Some((key, call)) = &p.deleting else {
             return Ok(Value::Null);
         };
+        if let Some((operation, at)) = &p.delete_failed {
+            return Ok(json!({"phase":"deletion_failed","operation":operation,"read_at_ms":at}));
+        }
         let Some(attempt) = self.provisiond_attempts.get(key) else {
             return Ok(if self.replaceable_delete(p, key, *call) {
                 Value::Null
@@ -460,22 +468,33 @@ impl<S: Storage> Store<S> {
                 Err(_) => return Ok(json!({"phase":"deletion_unknown"})),
             }
         };
-        let id = provisiond::id(&accepted["id"]).ok_or(REFUSED)?.into();
-        let current = self
-            .provisiond_read_at(api, origin, Read::Operation { id }, now_ms)
-            .await?;
+        let current = if accepted["status"] == "failed" {
+            accepted.clone()
+        } else {
+            let id = provisiond::id(&accepted["id"]).ok_or(REFUSED)?.into();
+            self.provisiond_read_at(api, origin, Read::Operation { id }, now_ms)
+                .await?
+        };
         if !same_operation(&accepted, &current) || !self.delete_operation_matches(p, key, &current)
         {
             return Ok(
                 json!({"phase":"deletion_unknown","read":current,"read_at_ms":observed_now(now_ms)}),
             );
         }
+        let at = observed_now(now_ms);
         let phase = if current["status"] == "failed" {
+            self.commit_journey(Journey::DeleteFailed {
+                origin: origin.clone(),
+                machine: p.plan.approval.machine.clone(),
+                operation: current.clone(),
+                observed_at_ms: at,
+            })
+            .await?;
             "deletion_failed"
         } else {
             "deletion_accepted"
         };
-        Ok(json!({"phase":phase,"operation":current,"read_at_ms":observed_now(now_ms)}))
+        Ok(json!({"phase":phase,"operation":current,"read_at_ms":at}))
     }
 
     pub(crate) async fn provisiond_machine_status(

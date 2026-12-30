@@ -75,6 +75,12 @@ pub(crate) enum Journey {
         key: String,
         checked_at_ms: u64,
     },
+    DeleteFailed {
+        origin: String,
+        machine: String,
+        operation: Value,
+        observed_at_ms: u64,
+    },
     Gone {
         origin: String,
         machine: Value,
@@ -126,6 +132,7 @@ pub(in crate::store) struct Purchase {
     vendor_machine: Option<String>,
     deleting: Option<(String, u64)>,
     delete_search: Option<(u64, bool)>,
+    delete_failed: Option<(Value, u64)>,
     gone: Option<(Value, u64)>,
     approved_at: u64,
     absent_at_ms: Option<u64>,
@@ -543,6 +550,7 @@ impl<S: Storage> Store<S> {
                     vendor_machine: None,
                     deleting: None,
                     delete_search: None,
+                    delete_failed: None,
                     gone: None,
                     approved_at: number,
                     absent_at_ms: None,
@@ -640,6 +648,7 @@ impl<S: Storage> Store<S> {
                 self.check_delete_intent(&p, deletion)?;
                 p.deleting = Some((deletion.key.clone(), number));
                 p.delete_search = None;
+                p.delete_failed = None;
                 p
             }
             Journey::DeleteSearch {
@@ -653,6 +662,22 @@ impl<S: Storage> Store<S> {
                     *checked_at_ms,
                     self.delete_absence(&p, key, *checked_at_ms)?,
                 ));
+                p
+            }
+            Journey::DeleteFailed {
+                origin,
+                machine,
+                operation,
+                observed_at_ms,
+            } => {
+                let mut p = self.purchase_for_entry(origin, machine)?.clone();
+                if p.delete_failed.is_some()
+                    || p.gone.is_some()
+                    || !self.terminal_delete(&p, operation, "failed")
+                {
+                    return Err(REFUSED.into());
+                }
+                p.delete_failed = Some((operation.clone(), *observed_at_ms));
                 p
             }
             Journey::Gone {
@@ -802,6 +827,10 @@ impl<S: Storage> Store<S> {
                     .map_err(|_| REFUSED)?;
                 self.dispatch.operation_intent(number, intent)?;
             }
+            Journey::DeleteFailed { .. } => {
+                let (_, call) = next.deleting.as_ref().ok_or(REFUSED)?;
+                self.dispatch.refuse_provisiond_delete(*call);
+            }
             Journey::Gone { operation, .. } => {
                 self.apply_provisiond_gone(number, &next, operation.is_some())?
             }
@@ -812,6 +841,7 @@ impl<S: Storage> Store<S> {
             Journey::Gone { .. }
                 | Journey::DeleteIntent(_)
                 | Journey::DeleteSearch { .. }
+                | Journey::DeleteFailed { .. }
                 | Journey::Endpoint { .. }
                 | Journey::Failed { .. }
         ) && self

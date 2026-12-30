@@ -1655,6 +1655,49 @@ fn delete_operation(key: &str, status: &str) -> Value {
 }
 
 #[test]
+fn provisiond_provider_failed_delete_allows_a_new_approval() {
+    let (mut store, mut api, _) = review_pending_handover();
+    api.replies.push_back(None);
+    let send = |store: &mut Store<MemoryStorage>, api: &mut Script, at| {
+        block_on(store.provisiond_delete(api, ORIGIN, unfinished_delete(), at)).unwrap()
+    };
+    assert_eq!(send(&mut store, &mut api, 2_000)["unknown"], true);
+    let key = api.requests.last().unwrap().2.clone().unwrap();
+    let call = *store.dispatch.call_ids().last().unwrap();
+    let operation = delete_operation(&key, "needs_reconciliation");
+    api.reply(200, json!({"operations":[operation],"next_cursor":null}));
+    api.reply(200, operation);
+    api.reply(200, runway_view("2027-01-01T00:00:00Z"));
+    balance(&mut api, 800);
+    assert_eq!(
+        send(&mut store, &mut api, 2_001)["deletion"]["phase"],
+        "deletion_accepted"
+    );
+    assert_eq!(
+        store.dispatch.typed_calls[&call].state,
+        crate::dispatch::CallState::Unresolved
+    );
+    api.reply(200, delete_operation(&key, "failed"));
+    api.reply(200, runway_view("2027-01-01T00:00:00Z"));
+    balance(&mut api, 800);
+    assert_eq!(
+        send(&mut store, &mut api, 2_002)["deletion"]["phase"],
+        "deletion_failed"
+    );
+    let mut store = reopen(&store);
+    assert_eq!(
+        store.dispatch.typed_calls[&call].state,
+        crate::dispatch::CallState::NoEffect
+    );
+    api.replies.push_back(None);
+    assert_eq!(send(&mut store, &mut api, 2_003)["unknown"], true);
+    assert_ne!(
+        api.requests.last().unwrap().2.as_deref(),
+        Some(key.as_str())
+    );
+}
+
+#[test]
 fn provisiond_review_disposed_unsent_delete_uses_a_new_intent() {
     let (mut store, mut api, _) = review_pending_handover();
     let approve_delete = || DeleteApproval {
