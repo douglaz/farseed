@@ -71,7 +71,7 @@ fn certificate_user_data_repeats_only_while_open() {
         }),
     )
     .unwrap();
-    let store = reopen(&storage, extra);
+    let store = reopen(store.storage(), extra);
     assert!(store.resume_host_certificate(MACHINE).is_err());
 
     let (_, mut store, _) = fresh();
