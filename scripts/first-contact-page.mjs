@@ -21,7 +21,13 @@ export async function firstBootFixture(image) {
     async create(request, response) {
       assert.equal(started, false, 'typed create is issued once');
       started = true;
-      guest('sh', '-c', 'printf "#!/bin/sh\nexit 1\n" > /usr/local/bin/curl; chmod 755 /usr/local/bin/curl; cp /usr/local/bin/curl /usr/local/bin/apt-get');
+      guest('sh', '-ec', `
+        test -x /opt/farseed-lab/packages
+        ln -sf /opt/farseed-lab/packages /usr/local/bin/apt-get
+        ln -sf /opt/farseed-lab/packages /usr/local/bin/dpkg-query
+        printf '#!/bin/sh\nexit 1\n' > /usr/local/bin/curl
+        chmod 755 /usr/local/bin/curl
+      `);
       const boot = spawn('docker', ['exec', '-i', id, 'python3', '/boot-fixture.py', 'staged', String(port)],
         {stdio:['pipe','ignore','ignore']});
       await pipeline(request, boot.stdin);
@@ -185,5 +191,6 @@ export async function firstContactProof(c, boot) {
   await wait("document.querySelector('[data-requirements-decision=approve]')");
   await click('[data-requirements-decision=approve]');
   await wait("fixtureReports.at(-1)?.tasks?.[0]?.completed?.some(step=>step[0].startsWith('$fixed:system:prerequisites:') && step[2].content.exit_status===0)");
+  boot.guest('grep', '-qx', 'git', '/var/lib/farseed-lab/installed');
   check(true, 'ordinary pinned read and the standard setup prerequisites run through SSH across reload');
 }
