@@ -95,7 +95,7 @@ def test_guest(image, work, qemu, observe):
     (work / "network-config").write_text(json.dumps({
         "version": 2,
         "ethernets": {"test": {"match": {"macaddress": "52:54:00:12:34:56"},
-                               "addresses": ["10.0.2.15/24"], "accept-ra": False}},
+                               "addresses": ["192.0.2.15/24"], "accept-ra": False}},
     }))
     seed = work / "seed.img"
     with seed.open("xb") as data:
@@ -127,7 +127,7 @@ def test_guest(image, work, qemu, observe):
                 "-m", "4096", "-nographic", "-monitor", "none", "-no-reboot",
                 "-serial", f"file:{work / f'boot-{number}.serial'}",
                 "-drive", f"file={overlay},if=virtio,format=qcow2",
-                "-netdev", f"user,id=nic,restrict=on,hostfwd=tcp:127.0.0.1:{port}-:22",
+                "-netdev", f"user,id=nic,net=192.0.2.0/24,restrict=on,hostfwd=tcp:127.0.0.1:{port}-:22",
                 "-device", "virtio-net-pci,netdev=nic,addr=0x05,mac=52:54:00:12:34:56"]
         if seeded:
             args += ["-drive", f"file={seed},if=virtio,format=raw,readonly=on"]
