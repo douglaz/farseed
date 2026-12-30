@@ -1542,6 +1542,9 @@ pub(super) fn same_vm_id(old: &Value, vm: &Value) -> bool {
 pub(super) fn paid(payment: &Value) -> bool {
     payment["is_paid"] == true
 }
+pub(super) fn is_unpaid_payment(payment: &Value) -> bool {
+    payment["is_paid"] == false
+}
 pub(super) fn payment_expires(payment: &Value) -> Result<u64, String> {
     timestamp(text(payment, "expires", 40)?)
 }

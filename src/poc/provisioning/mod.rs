@@ -511,6 +511,9 @@ impl Vendor {
     pub(crate) fn paid(self, payment: &Value) -> bool {
         providers!(dispatch_provider self, provider => provider::paid(payment))
     }
+    pub(crate) fn is_unpaid_payment(self, payment: &Value) -> bool {
+        providers!(dispatch_provider self, provider => provider::is_unpaid_payment(payment))
+    }
     pub(crate) fn payment_expires(self, payment: &Value) -> Result<u64, String> {
         providers!(dispatch_provider self, provider => provider::payment_expires(payment))
     }

@@ -5279,6 +5279,7 @@ const renderProvider = (store, enabled) => {
       purchaseLine.className = 'pay-meta';
     } else {
       purchaseLine = paragraph(progress, `${purchase.machine}: ${purchaseStatus(purchase)}`);
+      if (purchase.invoice_recovery_contact) paragraph(progress, `For help with this invoice, contact the machine provider at ${purchase.invoice_recovery_contact}.`);
     }
     const billingFold = detailFold(progress, purchase.payment ? 'Billing & invoice details' : 'Billing & quote details', ['purchase-billing', purchase.machine ?? null]);
     billingFold.dataset.billingDetails = '';

@@ -137,8 +137,9 @@ if (machineSsh) {
 }
 const lostInvoiceJourney = scenario === 'lost-invoice-quote-reload';
 const invoiceExpiryDisplay = scenario === 'invoice-expiry-display';
+const refusedInvoice = scenario === 'refused-invoice-reload';
 const customSizes = scenario === 'custom-sizes';
-const localJourney = customSizes || serving || Boolean(upgradeFrom || impaired) || (!layoutProof && (scenario === 'fixed' || scenario === 'restored-rental' || lostInvoiceJourney || invoiceExpiryDisplay));
+const localJourney = customSizes || serving || Boolean(upgradeFrom || impaired) || (!layoutProof && (scenario === 'fixed' || scenario === 'restored-rental' || lostInvoiceJourney || invoiceExpiryDisplay || refusedInvoice));
 // The Standard AI Bundle in the lab: offline probes stand in for the official installers.
 const distroLab = devLab && process.env.TAU_DEV_LAB_BUNDLE === 'distros';
 const bundleLab = distroLab || (devLab && process.env.TAU_DEV_LAB_BUNDLE === '1');
@@ -247,7 +248,7 @@ const closeScenarios=['close-no-invoice','close-invoice','close-intent','close-s
 const closeCase=closeScenarios.includes(scenario);
 const readinessScenarios=['readiness-wait','readiness-reload','readiness-reordered'];
 const readinessCase=readinessScenarios.includes(scenario);
-const scenarios=['invoice-expiry-display',...readinessScenarios,...closeScenarios,'account-generated','account-lock','account-no-defaults','account-entered','relay-deployment','origin-entry','custom-origin-entry','origin-stale-review','origin-validation','fixed','restored-rental','payment-poll','pending-custody','custom','custom-sizes','lost-create','empty-create','incomplete-create','multiple-create','lost-invoice','empty-invoice','expired-invoice','publication','pre-send-reload','associated-reload','registration','failed-write','credentials','transport','refusals','mismatched-host','multiple-invoice','incomplete-invoice','conflicting-invoice','conflicting-create','popularity','popularity-lost','mismatched-image','fixed-terms','fixed-terms-reload','fixed-config','custom-terms','custom-terms-reload','custom-config','counter-identical','counter-fresh','lifecycle','fixed-unavailable','custom-unavailable','later-image','fixed-config-reload','custom-config-reload','custom-resource','fixed-cpu-direct','custom-cpu-direct','fixed-cpu-lost','custom-cpu-lost','fixed-cpu-later','custom-cpu-later','clock-ahead','custom-clock-behind','clock-lost-behind','custom-clock-lost-ahead','clock-old-evidence','custom-clock-future-evidence','fixed-eur','custom-usd','existing-paid','existing-unpaid','unknown-quote','quote-change','quote-unavailable','lost-invoice-quote-reload','signature-encodings','approval-authority','custom-caps-mismatched','custom-caps-missing','custom-caps-lost-mismatched','custom-caps-lost-missing','custom-caps-later','custom-caps-matching','custom-caps-network','custom-caps-uncapped','missing-limits','fixed-caps-mismatched','fixed-caps-missing','custom-deadline-headers','custom-deadline-body','custom-deadline-inside','custom-deadline-clock','fixed-transfer-direct','fixed-transfer-lost','fixed-transfer-later','custom-transfer-direct','custom-transfer-lost','custom-transfer-later'];
+const scenarios=['invoice-expiry-display','refused-invoice-reload',...readinessScenarios,...closeScenarios,'account-generated','account-lock','account-no-defaults','account-entered','relay-deployment','origin-entry','custom-origin-entry','origin-stale-review','origin-validation','fixed','restored-rental','payment-poll','pending-custody','custom','custom-sizes','lost-create','empty-create','incomplete-create','multiple-create','lost-invoice','empty-invoice','expired-invoice','publication','pre-send-reload','associated-reload','registration','failed-write','credentials','transport','refusals','mismatched-host','multiple-invoice','incomplete-invoice','conflicting-invoice','conflicting-create','popularity','popularity-lost','mismatched-image','fixed-terms','fixed-terms-reload','fixed-config','custom-terms','custom-terms-reload','custom-config','counter-identical','counter-fresh','lifecycle','fixed-unavailable','custom-unavailable','later-image','fixed-config-reload','custom-config-reload','custom-resource','fixed-cpu-direct','custom-cpu-direct','fixed-cpu-lost','custom-cpu-lost','fixed-cpu-later','custom-cpu-later','clock-ahead','custom-clock-behind','clock-lost-behind','custom-clock-lost-ahead','clock-old-evidence','custom-clock-future-evidence','fixed-eur','custom-usd','existing-paid','existing-unpaid','unknown-quote','quote-change','quote-unavailable','lost-invoice-quote-reload','signature-encodings','approval-authority','custom-caps-mismatched','custom-caps-missing','custom-caps-lost-mismatched','custom-caps-lost-missing','custom-caps-later','custom-caps-matching','custom-caps-network','custom-caps-uncapped','missing-limits','fixed-caps-mismatched','fixed-caps-missing','custom-deadline-headers','custom-deadline-body','custom-deadline-inside','custom-deadline-clock','fixed-transfer-direct','fixed-transfer-lost','fixed-transfer-later','custom-transfer-direct','custom-transfer-lost','custom-transfer-later'];
 if(scenario==='list'){console.log(JSON.stringify(scenarios));process.exit(0);}
 if(!serving && !upgradeFrom && !impaired && !scenarios.includes(scenario))throw Error('unknown provisioning case');
 const deadlineCase=scenario.startsWith('custom-deadline-');
@@ -374,7 +375,7 @@ const makePayment = (id = fixturePaymentId) => {
   return {
     id, vm_id: 11, created: nanoseconds(now), expires: nanoseconds(now + lifetime * 1000),
     ...terms, is_paid: paid, is_upgrade: false,
-    data: {lightning: fixtureInvoice(id, Math.ceil((terms.amount + terms.tax) / 1000) * 1000,
+    data: {lightning: refusedInvoice ? 'lnbc1legacyinvoice' : fixtureInvoice(id, Math.ceil((terms.amount + terms.tax) / 1000) * 1000,
       Math.floor(now / 1000), invoiceExpiryDisplay ? lifetime - 120 : lifetime)},
   };
 };
@@ -940,7 +941,7 @@ if (${readinessCase}) {
   const call=(method,params={},sessionId)=>new Promise((resolve,reject)=>{const id=++sequence;calls.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params,...(sessionId?{sessionId}:{})}));});
   const {targetId}=await call('Target.createTarget',{url:'about:blank'}),{sessionId}=await call('Target.attachToTarget',{targetId,flatten:true});
   await call('Page.enable',{},sessionId);
-  if(layoutProof || customSizes)await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true},sessionId);
+  if(layoutProof || customSizes || refusedInvoice)await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true},sessionId);
   await call('Page.addScriptToEvaluateOnNewDocument',{source:`window.reports=[];window.events=[];window.workers=[];window.outputs=[];window.sinkLogs=[];const capture=(kind,values)=>sinkLogs.push({kind,values:values.map(value=>{let json;try{json=JSON.stringify(value);}catch{}return {text:String(value),json};})});for(const kind of ['log','info','warn','error','debug']){const originalConsole=console[kind].bind(console);console[kind]=(...values)=>{capture(kind,values);originalConsole(...values);};}window.addEventListener('error',event=>capture('error',[event.message]));window.addEventListener('unhandledrejection',event=>capture('rejection',[event.reason]));const Original=Worker;window.Worker=class extends Original{constructor(...args){super(...args);workers.push(this);this.addEventListener('error',event=>capture('worker error',[event.message]));this.addEventListener('message',e=>{outputs.push(e.data);if(e.data.fixture_sink)sinkLogs.push(e.data.fixture_sink);if(e.data.store)reports.push(e.data.store);else if(Object.keys(e.data).some(k=>k.startsWith('fixture_'))){events.push(e.data);e.stopImmediatePropagation();}});}};`},sessionId);
   const evaluate=async expression=>{
     const r=await call('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true},sessionId);
@@ -1495,6 +1496,25 @@ if (${readinessCase}) {
         }
         if(scenario.startsWith('counter-')){await message({fixture:{dispatchControl:scenario==='counter-identical'?{}:{authorization:fixtureAuthorization(secret,providerOrigin+'/api/v1/vm/11/renew?method=lightning&intervals=1','GET',Buffer.alloc(0),'fresh-invoice-counter')}}});await wait('events.some(e=>e.fixture_ack)');}
         current=localJourney||scenario==='quote-change'?await clickInitialInvoice():await action({action:'initial_invoice'});
+        if (refusedInvoice) {
+          const unusable = 'The provider sent an invoice this page couldn’t use. Nothing was paid through this page for that invoice.';
+          check(current.store_error === unusable, 'the refused invoice is explained in plain words');
+          await reload();
+          await wait(`reports.at(-1)?.store_error === ${JSON.stringify(unusable)}`);
+          const recovery = await evaluate("document.querySelector('#tau-provider-progress').textContent");
+          check(recovery.includes('Check the order again') && recovery.includes('contact the machine provider at ' + providerOrigin),
+            'reload shows recovery guidance and the provider contact');
+          current = await report();
+          check(!current.procurement.payment && !current.procurement.stop && !current.procurement.can_cancel_unpaid,
+            'the refused invoice is absent and no unverified stop is offered');
+          check(count(createRoute) === 1 && count(invoiceRoute) === 1, 'reload performs no second creation or issuance');
+          if (process.env.FARSEED_REFUSAL_SCREENSHOT) {
+            await invoke(() => document.querySelector('#tau-provider-progress').scrollIntoView({block:'center'}));
+            const shot = await call('Page.captureScreenshot', {format:'png'}, sessionId);
+            await writeFile(process.env.FARSEED_REFUSAL_SCREENSHOT, Buffer.from(shot.data, 'base64'));
+          }
+          console.log(JSON.stringify({scenario,checks:'passed'}));break qualification;
+        }
         if (lostInvoiceJourney) {
           check(await evaluate("document.querySelector('#tau-provider-progress').innerText.includes('The outcome of your invoice request is unknown.')"),
             'visible diagnostic reports the unknown invoice outcome');

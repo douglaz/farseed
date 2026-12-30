@@ -36,6 +36,7 @@ const ENTERED_ISSUANCE_REFUSED: &str = "This page can't pay for this purchase, b
 const ORDER_CONFIRMATION_MISSING: &str = "The outcome of your machine order is unknown. The page asks the browser to send one request per attempt. Press “Check the order again” to see if your order went through.";
 const INVOICE_CONFIRMATION_MISSING: &str = "The outcome of your invoice request is unknown. The page asks the browser to send one request per attempt. Press “Check the order again” to see if your invoice is ready.";
 const INVOICE_TERMS_UNVERIFIED: &str = "The page couldn’t match the provider’s invoices to the price and terms you approved. This purchase is paused.";
+const INVOICE_UNUSABLE: &str = "The provider sent an invoice this page couldn’t use. Nothing was paid through this page for that invoice.";
 const INVOICE_HISTORY_INCOMPLETE: &str =
     "The page couldn’t check all of the provider’s invoices. This purchase is paused.";
 const INVOICE_DETAIL_UNVERIFIED: &str =
@@ -436,7 +437,7 @@ fn unpaid_invoice_arrival_deadline(p: &Purchase, payment: &Value) -> Result<Opti
     let invoice = p
         .vendor
         .new_invoice_terms(payment, approved_wallet_max(terms))
-        .ok_or(INVOICE_TERMS_UNVERIFIED)?;
+        .ok_or(INVOICE_UNUSABLE)?;
     payment_deadline(p.vendor, payment, invoice.expires).map(Some)
 }
 
@@ -1333,6 +1334,7 @@ impl<S: Storage> Store<S> {
         match phase {
             "create_uncertain" => view["confirmation_message"] = json!(ORDER_CONFIRMATION_MISSING),
             "invoice_uncertain" => {
+                view["invoice_recovery_contact"] = json!(p.origin);
                 view["confirmation_message"] =
                     json!(if let Some(block) = p.invoice_recovery_block {
                         block.message()
@@ -3222,6 +3224,7 @@ impl<S: Storage> Store<S> {
             && p.invoice.is_some()
             && p.payment.is_none()
             && !failing_ids.is_empty()
+            && history.iter().all(|row| p.vendor.is_unpaid_payment(row))
         {
             self.procurement_recovery.stop = Some(Stopped {
                 checked_at,

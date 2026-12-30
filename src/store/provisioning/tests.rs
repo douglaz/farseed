@@ -8124,7 +8124,7 @@ fn provisioning_new_unpaid_invoice_is_validated_before_append() {
     api.read_values.insert(RENEW.into(), old.clone());
     assert_eq!(
         block_on(store.associate_payment(&mut api, true)).unwrap_err(),
-        INVOICE_TERMS_UNVERIFIED
+        INVOICE_UNUSABLE
     );
     assert!(store.procurement.as_ref().unwrap().payment.is_none());
     let mut loaded = reopen(&store);
@@ -8170,4 +8170,39 @@ fn provisioning_arrival_uses_earliest_invoice_deadline() {
         }
         assert_eq!(api.count(&format!("GET {RENEW}")), 1);
     }
+}
+#[test]
+fn provisioning_refused_invoice_keeps_recovery_contact_after_reload() {
+    const RENEW: &str = "/api/v1/vm/11/renew?method=lightning&intervals=1";
+    let (mut store, mut api) = associated_purchase();
+    let mut payment = fixtures::payment(11);
+    payment["data"]["lightning"] = json!("lnbc1legacyinvoice");
+    api.read_values.insert(RENEW.into(), payment.clone());
+    assert_eq!(
+        block_on(store.associate_payment(&mut api, true)).unwrap_err(),
+        INVOICE_UNUSABLE
+    );
+    api.payments.push(payment);
+    let mut loaded = reopen(&store);
+    assert_eq!(
+        issue_invoice(&mut loaded, &mut api).unwrap_err(),
+        INVOICE_UNUSABLE
+    );
+    for store in [&store, &loaded] {
+        let view = store.procurement_current_view();
+        assert_eq!(view["confirmation_message"], INVOICE_CONFIRMATION_MISSING);
+        assert_eq!(view["invoice_recovery_contact"], FIXTURE_ORIGIN);
+        assert!(view["payment"].is_null() && view["stop"].is_null());
+    }
+    for stage in [StopStage::PaymentConflict, StopStage::UnpaidOrder] {
+        assert!(block_on(loaded.procurement_stop(&mut api, stage)).is_err());
+    }
+    api.payments[0]["is_paid"] = json!(true);
+    assert_eq!(
+        issue_invoice(&mut loaded, &mut api).unwrap_err(),
+        INVOICE_ALREADY_PAID
+    );
+    assert!(loaded.procurement_current_view()["stop"].is_null());
+    assert_eq!(api.count(&format!("GET {RENEW}")), 1);
+    assert_eq!(api.count("POST /api/v1/vm"), 1);
 }

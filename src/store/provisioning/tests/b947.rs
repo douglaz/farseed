@@ -917,6 +917,14 @@ fn b947_payment_conflict_stop_refuses_saved_payment_or_resolved_history() {
     api.inner.payments[0]["is_upgrade"] = json!(true);
     assert!(block_on(s.procurement_stop(&mut api, StopStage::PaymentConflict)).is_err());
     api.history_status = 200;
+    for (vm, paid) in [(11, Value::Null), (99, json!(true))] {
+        let payment = &mut api.inner.payments[0];
+        payment["vm_id"] = json!(vm);
+        payment["is_paid"] = paid;
+        assert!(block_on(s.associate_payment(&mut api, false)).is_err());
+        assert!(s.procurement_view()["stop"].is_null());
+        assert!(block_on(s.procurement_stop(&mut api, StopStage::PaymentConflict)).is_err());
+    }
     block_on(s.procurement_commit(s.payment_record(fixtures::payment(11), api.now()))).unwrap();
     let count = api.inner.calls.len();
     assert!(block_on(s.procurement_stop(&mut api, StopStage::PaymentConflict)).is_err());
