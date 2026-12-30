@@ -211,11 +211,11 @@ def build(root, variant, lock, locator):
                     (lock, consumption.fileno()))
             wasm = stage / "pkg/tau_web_bg.wasm"
             optimized = stage / "pkg/tau_web_bg.optimized.wasm"
-            # Keep related function bodies close enough for gzip to reuse their byte patterns.
-            function_order = ["--reorder-functions-by-name"] if variant == "served" else []
+            # Repeat the size passes while they shrink the module, then group related bodies for gzip.
+            served_passes = ["--converge", "--reorder-functions-by-name"] if variant == "served" else []
             command([optimizer, "-Oz", "--enable-bulk-memory", "--enable-nontrapping-float-to-int",
                      "--enable-sign-ext", "--enable-mutable-globals", "--enable-multivalue",
-                     "--enable-reference-types", *function_order, str(wasm), "-o", str(optimized)],
+                     "--enable-reference-types", *served_passes, str(wasm), "-o", str(optimized)],
                     (lock, consumption.fileno()))
             optimized.replace(wasm)
             copy_assets(root / "www", stage)
