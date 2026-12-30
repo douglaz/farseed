@@ -6,6 +6,7 @@ use crate::dispatch::{
 use crate::poc::targets::TargetRecord;
 use provisiond::{Mutation, Refusal, Transport};
 mod deletion;
+#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) use deletion::DeleteApproval;
 use deletion::{DeletionIntent, delete_request};
 
