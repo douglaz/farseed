@@ -98,6 +98,14 @@ fn golden_vault_1_0_opens_with_its_records_and_keeps_appending() {
 }
 
 #[test]
+fn golden_vault_1_1_opens_unchanged() {
+    let files = golden_files("tests/fixtures/golden-vault-1.1");
+    let store = open(files.clone()).unwrap();
+    assert_eq!(store.next, (files.len() - 1) as u64);
+    assert_eq!(store.storage.files(), files);
+}
+
+#[test]
 fn golden_vault_m13_opens_unchanged_and_keeps_appending() {
     let files = golden_files("tests/fixtures/golden-vault-m13");
     let mut store = open(files.clone()).expect("the format-4 vault made by M13 opens");
@@ -139,7 +147,7 @@ fn golden_vault_newer_format_is_refused_unchanged_with_a_plain_message() {
             .encrypt(
                 &nonce.into(),
                 Payload {
-                    msg: br#"{"journal_version":8,"event":{"later":{}}}"#,
+                    msg: br#"{"journal_version":9,"event":{"later":{}}}"#,
                     aad: record_aad(&store.id, EVENT, last, &record.previous).as_bytes(),
                 },
             )
@@ -214,4 +222,27 @@ fn write_golden_vault() {
     for (name, bytes) in s.storage.files() {
         std::fs::write(std::path::Path::new(&out).join(name), bytes).unwrap();
     }
+}
+
+#[test]
+#[ignore = "writes synthetic files for the previous version's unmodified reader"]
+fn write_certificate_compatibility_vaults() {
+    let out = std::path::PathBuf::from(std::env::var_os("FARSEED_CERT_COMPAT_OUT").unwrap());
+    let mut store = open(golden_files("tests/fixtures/golden-vault-1.1")).unwrap();
+    block_on(store.hold_operator_key(b"compatibility-fixture-operator-key")).unwrap();
+    let write = |name: &str, store: &Store<MemoryStorage>| {
+        let dir = out.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (filename, contents) in store.storage.files() {
+            std::fs::write(dir.join(filename), contents).unwrap();
+        }
+    };
+    write("ordinary", &store);
+    std::fs::write(
+        out.join("export"),
+        store.server_list().unwrap()["code"].as_str().unwrap(),
+    )
+    .unwrap();
+    block_on(store.prepare_host_certificate("fixture")).unwrap();
+    write("introduced", &store);
 }

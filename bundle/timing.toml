@@ -1,0 +1,3 @@
+[attest_certificate]
+# Replace with the measured slowest first boot plus time to first contact (CHN-6).
+placeholder_introduction_seconds = 900

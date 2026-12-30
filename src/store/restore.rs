@@ -18,10 +18,11 @@ use crate::jobs::Elevation;
 use crate::poc::targets::TargetRecord;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// What an exported server list starts with. The version is part of it.
+/// The stable prefix of an exported server-list code.
 pub const PREFIX: &str = "farseed-servers-v1:";
-/// The list's own version member, which must agree with the prefix.
-const VERSION: u32 = 1;
+/// The version of the signed server-list payload, independent of the transport prefix.
+const VERSION: u32 = 10;
+const LEGACY_VERSION: u32 = 1;
 /// The longest code read. A server is a few hundred bytes, so this is thousands of them.
 const MAX_CODE: usize = 1 << 20;
 
@@ -155,7 +156,15 @@ fn decode(code: &str) -> Result<Signed, String> {
     }
     let bytes = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| NOT_A_LIST)?;
     let signed: Signed = serde_json::from_slice(&bytes).map_err(|_| NOT_A_LIST)?;
-    if signed.body.version != VERSION {
+    if signed.body.version != VERSION
+        && (signed.body.version != LEGACY_VERSION
+            || signed.body.servers.iter().any(|server| {
+                server
+                    .host_pins
+                    .as_ref()
+                    .is_some_and(crate::pins::History::has_certificate)
+            }))
+    {
         return Err(NOT_A_LIST.into());
     }
     Ok(signed)

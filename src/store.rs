@@ -151,6 +151,7 @@ pub mod devices;
 pub mod held;
 #[cfg(all(feature = "history-bench", not(target_arch = "wasm32")))]
 pub mod history_bench;
+pub mod host_certificate;
 pub(crate) mod inference;
 mod output;
 #[cfg_attr(
@@ -399,6 +400,7 @@ pub(crate) enum Event {
     },
     /// An observation that changed what is durably known about a machine's host keys.
     HostPin(crate::pins::Event),
+    HostCertificate(host_certificate::Record),
 }
 
 impl Drop for Event {
@@ -569,6 +571,7 @@ pub struct Store<S> {
     ai_key_retirements: std::collections::BTreeMap<String, ai_keys::Retirement>,
     reinstall: reinstall::State,
     pins: crate::pins::Book,
+    certificate_introductions: Vec<host_certificate::Introduction>,
     poc_targets: std::collections::BTreeMap<String, poc_targets::Record>,
     utility: utility::State,
     held: held::State,
@@ -794,6 +797,7 @@ impl<S: Storage> Store<S> {
             ai_key_retirements: Default::default(),
             reinstall: Default::default(),
             pins: Default::default(),
+            certificate_introductions: Vec::new(),
             poc_targets: Default::default(),
             utility: Default::default(),
             held: Default::default(),
@@ -2606,6 +2610,9 @@ impl<S: Storage> Store<S> {
                     };
                     applied.map_err(|e| format!("record {number}: {e}; replay stopped"))?;
                 }
+                (_, Event::HostCertificate(record)) => self
+                    .replay_host_certificate(record)
+                    .map_err(|e| format!("record {number}: {e}; replay stopped"))?,
                 (_, Event::HostPin(event)) => self
                     .replay_host_pin(event)
                     .map_err(|e| format!("record {number}: {e}; replay stopped"))?,

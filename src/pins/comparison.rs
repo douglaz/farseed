@@ -1,7 +1,8 @@
 //! Pins companion comparison, read at run time from the pinned tree and never compiled in
 //! (ADR-0032). Named traces that keep every production rule run on a real [`Store`], where a
 //! restart is an unlock and a failed append a failed write. The enumeration, and the traces that
-//! turn a guard off, run on the [`Book`] that store holds.
+//! turn a guard off, run on the [`Book`] that store holds. SEC-11 leaves CHN-R5a's
+//! certificate admission and its provenance outside the companion's source vocabulary.
 use super::*;
 use crate::allocation::Family;
 use crate::credential::{LocalPassphrase, WrappingKey};
@@ -372,6 +373,7 @@ impl Subject {
                         Ok(()) => Ok(Some(Ok(()))),
                         Err(Refused::Halted(halt)) => Ok(Some(Err(halt))),
                         Err(Refused::Journal(why)) => Err(why),
+                        Err(Refused::Introduction(why)) => Err(why.message().into()),
                     };
                 }
                 let records = store.records().end;

@@ -277,14 +277,16 @@ pub enum Route {
     Unrecorded,
     ReadyToReset,
     Attest,
+    AttestCertificate,
     LnvpsRetrieve,
 }
 
-const ROUTES: [(Route, &str); 5] = [
+const ROUTES: [(Route, &str); 6] = [
     (Route::Operator, "operator"),
     (Route::Unrecorded, "unrecorded"),
     (Route::ReadyToReset, "ready_to_reset"),
     (Route::Attest, "attest"),
+    (Route::AttestCertificate, "attest_certificate"),
     (Route::LnvpsRetrieve, "lnvps_retrieve"),
 ];
 
@@ -393,6 +395,12 @@ impl TryFrom<Value> for History {
 }
 
 impl History {
+    pub(crate) fn has_certificate(&self) -> bool {
+        self.pins
+            .iter()
+            .any(|pin| pin.route == Route::AttestCertificate)
+    }
+
     fn active(&self) -> Option<&HeldPin> {
         self.pins
             .first()
@@ -485,6 +493,8 @@ pub struct Book {
     paired: Vec<Paired>,
     /// The machines an event of the model's ever changed. No pairing changes how one is held.
     managed: Vec<u64>,
+    // CHN-R5a is outside the companion. These marks preserve the actual pin provenance.
+    certified: Vec<(u64, u64)>,
     /// Only [`Book::step`] and [`Book::restarted`] change it, through the model's own `step`.
     knowledge: lean::Knowledge,
 }
@@ -496,6 +506,7 @@ impl Default for Book {
             keys: Vec::new(),
             paired: Vec::new(),
             managed: Vec::new(),
+            certified: Vec::new(),
             knowledge: lean::init(),
         }
     }
@@ -704,6 +715,7 @@ impl Book {
     pub fn durably_differs(&self, next: &Book) -> bool {
         self.paired != next.paired
             || self.managed != next.managed
+            || self.certified != next.certified
             || self.restarted().knowledge != next.restarted().knowledge
     }
 
@@ -735,6 +747,73 @@ impl Book {
         self.entry(machine).is_ok_and(|entry| {
             lean::retry_available(lean::current_params(), &self.knowledge, entry)
         })
+    }
+
+    pub(crate) fn current_installation(&self, machine: &str, identity: &Identity) -> u64 {
+        self.entry(machine)
+            .ok()
+            .filter(|entry| self.machines[*entry as usize].1 == *identity)
+            .map_or(0, |entry| self.installation(entry))
+    }
+
+    pub(crate) fn can_introduce(&self, machine: &str, identity: &Identity) -> bool {
+        let Ok(entry) = self.entry(machine) else {
+            return true;
+        };
+        self.machines[entry as usize].1 != *identity
+            || (self.operator_key(entry).is_none()
+                && self.active(machine).is_none()
+                && !self.knowledge.consumed.contains(&entry))
+    }
+
+    pub(crate) fn has_active_certificate(&self, machine: &str, identity: &Identity) -> bool {
+        self.active(machine).is_some_and(|pin| {
+            self.machines[pin.entry as usize].1 == *identity
+                && self.certified.contains(&(pin.entry, pin.installation))
+        })
+    }
+
+    pub(crate) fn certified(
+        &self,
+        machine: &str,
+        identity: &Identity,
+        installation: u64,
+        fingerprint: &str,
+    ) -> Result<Self, String> {
+        if !crate::poc::devices::valid_fingerprint(fingerprint)
+            || !self.can_introduce(machine, identity)
+            || installation != self.current_installation(machine, identity)
+        {
+            return Err("the host certificate cannot establish an installed pin".into());
+        }
+        let (mut next, entry) = self.with(machine, identity);
+        next.project_certificate(entry, fingerprint);
+        if !next.certified.contains(&(entry, installation)) {
+            return Err("the host certificate cannot establish an installed pin".into());
+        }
+        Ok(next)
+    }
+
+    // Admission already checked the certificate. Use the shared installed-pin and consumed
+    // projection for subsequent checks and reinstall, with the true provenance kept alongside.
+    fn project_certificate(&mut self, entry: u64, fingerprint: &str) {
+        let key = self.key(fingerprint);
+        let installation = self.installation(entry);
+        let consumed = self.knowledge.consumed.contains(&entry);
+        self.apply(
+            lean::current_params(),
+            entry,
+            lean::Event::Attest {
+                entry,
+                per: lean::Per::Machine,
+                keys: vec![key],
+                author: entry,
+                durable: true,
+            },
+        );
+        if !consumed && self.knowledge.consumed.contains(&entry) {
+            self.certified.push((entry, installation));
+        }
     }
 
     fn active(&self, machine: &str) -> Option<Pin> {
@@ -915,6 +994,11 @@ impl Book {
                 pins.push(HeldPin {
                     route: match pin.source {
                         Source::Published => Route::LnvpsRetrieve,
+                        Source::Attest(_)
+                            if self.certified.contains(&(entry, pin.installation)) =>
+                        {
+                            Route::AttestCertificate
+                        }
                         Source::Attest(_) => Route::Attest,
                         _ => Route::ReadyToReset,
                     },
@@ -996,19 +1080,26 @@ impl Book {
                     let part = |key: &u64| published && keys.contains(key);
                     if !reading.as_ref().is_some_and(|keys| keys.iter().all(part)) {
                         held = None;
-                        let event = match pin.route {
-                            Route::LnvpsRetrieve => lean::Event::Published { entry, per, keys },
-                            // Its seal was checked when it was recorded.
-                            Route::Attest => lean::Event::Attest {
-                                entry,
-                                per,
-                                keys,
-                                author: entry,
-                                durable: true,
-                            },
-                            _ => lean::Event::ReadyToReset { entry, keys },
-                        };
-                        next.apply(p, entry, event);
+                        if pin.route == Route::AttestCertificate {
+                            let [fingerprint] = pin.keys.as_slice() else {
+                                return Err("a certificate pin must hold one fingerprint".into());
+                            };
+                            next.project_certificate(entry, fingerprint);
+                        } else {
+                            let event = match pin.route {
+                                Route::LnvpsRetrieve => lean::Event::Published { entry, per, keys },
+                                // Its seal was checked when it was recorded.
+                                Route::Attest => lean::Event::Attest {
+                                    entry,
+                                    per,
+                                    keys,
+                                    author: entry,
+                                    durable: true,
+                                },
+                                _ => lean::Event::ReadyToReset { entry, keys },
+                            };
+                            next.apply(p, entry, event);
+                        }
                     }
                 }
                 if let Some(keys) = reading {

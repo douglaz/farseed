@@ -183,6 +183,17 @@ fn verify_lean_source(module: &str) {
 
 fn main() {
     control_center_template();
+    let timing = "bundle/timing.toml";
+    println!("cargo::rerun-if-changed={timing}");
+    let timing: toml::Table = std::fs::read_to_string(timing)
+        .expect("app timing settings")
+        .parse()
+        .expect("valid app timing settings");
+    let introduction = timing["attest_certificate"]["placeholder_introduction_seconds"]
+        .as_integer()
+        .filter(|seconds| *seconds > 0)
+        .expect("positive placeholder introduction window");
+    println!("cargo::rustc-env=FARSEED_CERTIFICATE_PLACEHOLDER_SECONDS={introduction}");
     let (pin, tree) = pinned_tree();
     println!("cargo::rerun-if-changed=spec");
     for module in ["Allocation", "Dispatch", "Pins"] {

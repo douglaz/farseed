@@ -133,7 +133,7 @@ fn the_list_holds_no_secret_and_names_only_what_reconnecting_needs() {
         assert!(!text.contains(&secret));
     }
     let value: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(value["body"]["version"], 1);
+    assert_eq!(value["body"]["version"], 10);
     assert_eq!(value["body"]["seed_id"], seed.id());
     let server = value["body"]["servers"][0].as_object().unwrap();
     let mut names: Vec<_> = server.keys().map(String::as_str).collect();

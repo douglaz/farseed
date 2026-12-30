@@ -143,6 +143,12 @@ impl Record {
         }
     }
 
+    pub(super) fn needs_certificate_journal(&self) -> bool {
+        self.host_pins
+            .as_ref()
+            .is_some_and(History::has_certificate)
+    }
+
     /// Whether 1.0 cannot read this record: it has no harness-default class, and it admits a
     /// `restored` target under its own profile revision alone.
     pub(super) fn needs_newer_journal(&self, restored: bool) -> bool {

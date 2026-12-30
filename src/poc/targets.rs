@@ -23,6 +23,22 @@ pub struct Target {
 }
 
 impl Target {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn certificate_contact_url(&self) -> Result<String, String> {
+        let record = TargetRecord {
+            machine: self.machine.clone(),
+            relay: self.relay.clone(),
+            profile: self.profile.clone(),
+            host: self.host.clone(),
+            port: self.port,
+            user: self.user.clone(),
+            elevation: Elevation::None,
+            pin: String::new(),
+        };
+        record.validate_endpoint()?;
+        record.endpoint_url()
+    }
+
     /// This exact URL is passed to WebSocket connect after access resolution. Shared by
     /// command and collection, with no contact possible until pin and profile admission.
     pub fn contact_url(&self, pin: Option<&str>) -> Result<String, String> {
@@ -122,7 +138,7 @@ pub(crate) fn paid_origin(url: &str) -> bool {
 }
 
 impl TargetRecord {
-    pub fn validate(&self) -> Result<(), String> {
+    fn validate_endpoint(&self) -> Result<(), String> {
         if !token(&self.machine, 64) {
             return Err("invalid machine name".into());
         }
@@ -147,6 +163,11 @@ impl TargetRecord {
         if !token(&self.user, 64) && !valid_login_user(&self.user) {
             return Err("invalid target user".into());
         }
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        self.validate_endpoint()?;
         let valid_pin = self.pin.strip_prefix("SHA256:").is_some_and(|encoded| {
             STANDARD_NO_PAD
                 .decode(encoded)
@@ -161,6 +182,10 @@ impl TargetRecord {
     /// Admission occurs before the transport may contact a relay.
     pub fn relay_url(&self) -> Result<String, String> {
         self.validate()?;
+        self.endpoint_url()
+    }
+
+    fn endpoint_url(&self) -> Result<String, String> {
         if self.profile == "paid-v2" {
             return Ok(format!("{}v2/tcp/{}/{}", self.relay, self.host, self.port));
         }
@@ -225,6 +250,20 @@ pub fn resolve<S: crate::store::Storage>(
     let record = store
         .poc_target(machine)
         .ok_or("machine has no stored target or pin")?;
+    check_contact_record(store, record)?;
+    let pins = StoredPins::from_record(record)?;
+    if let Some(hold) = store.host_pins().hold(machine, &record.pin) {
+        return Err(held(hold).into());
+    }
+    let target = saved_endpoint(record);
+    target.contact_url(pins.pin(machine).as_ref().map(|pin| pin.0.as_str()))?;
+    Ok((target, pins))
+}
+
+fn check_contact_record<S: crate::store::Storage>(
+    store: &crate::store::Store<S>,
+    record: &TargetRecord,
+) -> Result<(), String> {
     // An unsupported profile keeps its own reason (without echoing the stored value) ahead of the custody check.
     if record.profile == "paid-v2" {
         if !store
@@ -243,11 +282,11 @@ pub fn resolve<S: crate::store::Storage>(
     if !crate::poc::inference::safe(store, &value, &[]) {
         return Err(unavailable.into());
     }
-    let pins = StoredPins::from_record(record)?;
-    if let Some(hold) = store.host_pins().hold(machine, &record.pin) {
-        return Err(held(hold).into());
-    }
-    let target = Target {
+    record.validate_endpoint()
+}
+
+fn saved_endpoint(record: &TargetRecord) -> Target {
+    Target {
         machine: record.machine.clone(),
         relay: record.relay.clone(),
         profile: record.profile.clone(),
@@ -255,9 +294,16 @@ pub fn resolve<S: crate::store::Storage>(
         port: record.port,
         user: record.user.clone(),
         stored: true,
-    };
-    target.contact_url(pins.pin(machine).as_ref().map(|pin| pin.0.as_str()))?;
-    Ok((target, pins))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn certificate_endpoint<S: crate::store::Storage>(
+    store: &crate::store::Store<S>,
+    record: &TargetRecord,
+) -> Result<Target, String> {
+    check_contact_record(store, record)?;
+    Ok(saved_endpoint(record))
 }
 
 #[cfg(test)]

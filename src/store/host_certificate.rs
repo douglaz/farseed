@@ -1,0 +1,511 @@
+//! CHN-R5a: boot-time authority and the journal transition from certificate to pin.
+use super::*;
+use crate::pins::{Halt, System};
+use ssh_key::{Certificate, HashAlg, PublicKey, public};
+
+/// Placeholder until the slowest first boot plus time to first contact is measured (CHN-6).
+const PLACEHOLDER_INTRODUCTION_SECONDS: &str = env!("FARSEED_CERTIFICATE_PLACEHOLDER_SECONDS");
+const AUTHORITY_FILE: &str = "/run/farseed-host-authority";
+const FIRST_BOOT: &str = include_str!("host-certificate-boot.sh");
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) const REMOVE_CERTIFICATE: &str = include_str!("host-certificate-remove.sh");
+
+const INELIGIBLE: &str = "This machine has no eligible certificate introduction.";
+const CLOCK: &str = "The clock is unavailable for this certificate introduction.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Expired,
+    InvalidCertificate,
+}
+
+impl Refusal {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Expired => "Host certificate introduction expired. Destroy and create again.",
+            Self::InvalidCertificate => {
+                "The machine did not present its authorized host certificate."
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Route {
+    AttestCertificate,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Record {
+    Open {
+        binding: Binding,
+        route: Route,
+        authority: String,
+        deadline: u64,
+    },
+    Expired {
+        binding: Binding,
+    },
+    Consumed {
+        binding: Binding,
+        route: Route,
+        installation: u64,
+        fingerprint: String,
+    },
+    Removed {
+        binding: Binding,
+        installation: u64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Binding {
+    machine: String,
+    identity: Identity,
+}
+
+enum State {
+    Open { authority: String, deadline: u64 },
+    Expired,
+    Consumed { installation: u64, removed: bool },
+}
+
+pub(super) struct Introduction {
+    binding: Binding,
+    state: State,
+}
+
+// Read inside the writer's critical section, including for callbacks delayed by another handshake.
+pub(crate) fn now() -> Result<u64, String> {
+    #[cfg(target_arch = "wasm32")]
+    let seconds = (js_sys::Date::now() / 1000.0).floor() as u64;
+    #[cfg(not(target_arch = "wasm32"))]
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| CLOCK)?
+        .as_secs();
+    (1..=crate::clock::MAX_UTC)
+        .contains(&seconds)
+        .then_some(seconds)
+        .ok_or_else(|| CLOCK.into())
+}
+
+fn user_data(
+    machine: &str,
+    deadline: u64,
+    seed: &Seed,
+    identity: &Identity,
+) -> Result<Zeroizing<String>, String> {
+    let (version, index) = (identity.derivation_version, identity.index);
+    let authority = seed
+        .attest_authority_key(version, index)
+        .map_err(|_| crate::poc::wait::DERIVATION.to_string())?;
+    let secret = authority
+        .openssh()
+        .map_err(|_| "Cannot encode the first-boot authority.")?;
+    let client = seed
+        .ssh_client_key(version, index)
+        .map_err(|_| crate::poc::wait::DERIVATION.to_string())?;
+    let public = public::Ed25519PublicKey(client.public_key());
+    let public = PublicKey::new(public.into(), "")
+        .to_openssh()
+        .map_err(|_| "Cannot encode the first-boot SSH public key.")?;
+
+    #[derive(Serialize)]
+    struct File<'a> {
+        path: &'static str,
+        permissions: &'static str,
+        content: &'a str,
+    }
+    #[derive(Serialize)]
+    struct Config<'a> {
+        ssh_deletekeys: bool,
+        ssh_genkeytypes: [&'static str; 1],
+        ssh_authorized_keys: [&'a str; 1],
+        write_files: [File<'a>; 1],
+        runcmd: [[&'a str; 6]; 1],
+    }
+    let deadline = deadline.to_string();
+    let config = Config {
+        ssh_deletekeys: true,
+        ssh_genkeytypes: ["ed25519"],
+        ssh_authorized_keys: [&public],
+        write_files: [File {
+            path: AUTHORITY_FILE,
+            permissions: "0600",
+            content: &secret,
+        }],
+        runcmd: [[
+            "sh",
+            "-c",
+            FIRST_BOOT,
+            "farseed-host-certificate",
+            machine,
+            &deadline,
+        ]],
+    };
+    // A cloud-config content marker followed by a JSON document.
+    let mut bytes = Zeroizing::new(Vec::with_capacity(32 * 1024));
+    bytes.extend_from_slice(b"#cloud-config\n");
+    serde_json::to_writer(&mut *bytes, &config)
+        .map_err(|_| "Cannot encode first-boot user-data.")?;
+    if bytes.len() > 32 * 1024 {
+        return Err("First-boot user-data exceeds 32 KiB.".into());
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|_| "First-boot user-data is not text.")?;
+    Ok(Zeroizing::new(text.into()))
+}
+
+fn certificate_key(
+    cert: &Certificate,
+    authority: &str,
+    machine: &str,
+    deadline: u64,
+    now: u64,
+) -> Option<String> {
+    let signer = cert.signature_key().ed25519()?;
+    if hex::encode(signer.0) != authority
+        || !cert.cert_type().is_host()
+        || !cert.public_key().is_ed25519()
+        || cert.valid_principals() != [machine]
+        || !cert.critical_options().is_empty()
+        || cert.valid_before() > deadline
+    {
+        return None;
+    }
+    // validate_at checks the signature and the validity interval. KEX has already verified
+    // possession of the certified key's private half, independently of this signature.
+    cert.validate_at(now, &[cert.signature_key().fingerprint(HashAlg::Sha256)])
+        .ok()?;
+    Some(cert.public_key().fingerprint(HashAlg::Sha256).to_string())
+}
+
+impl<S: Storage> Store<S> {
+    fn certificate_binding(&self, machine: &str) -> Option<Binding> {
+        let approved = self.dispatch.approved_entries.get(machine)?;
+        Some(Binding {
+            machine: machine.into(),
+            identity: approved.approved.identity.clone(),
+        })
+    }
+
+    fn introduction(&self, binding: &Binding) -> Option<&Introduction> {
+        self.certificate_introductions
+            .iter()
+            .find(|intro| intro.binding.identity == binding.identity)
+    }
+
+    fn new_introduction_seed(&self, binding: &Binding) -> Option<&Seed> {
+        let identity = &binding.identity;
+        let allocation = self.allocation.as_ref()?;
+        if identity.family != Family::Machines
+            || allocation.restored_from_import()
+            || allocation.create_intents().contains(identity)
+            || self.introduction(binding).is_some()
+            || !allocation
+                .entries()
+                .iter()
+                .any(|e| e.identity == *identity && e.status == allocation::Status::Reserved)
+            || !self.pins.can_introduce(&binding.machine, identity)
+        {
+            return None;
+        }
+        self.seed().filter(|seed| seed.id() == identity.seed)
+    }
+
+    /// Compose user-data for a reserved machine. It is returned only after the introduction
+    /// append, and must be handed directly to the typed create call, outside request history.
+    pub async fn prepare_host_certificate(
+        &mut self,
+        machine: &str,
+    ) -> Result<Zeroizing<String>, String> {
+        self.authority.ordinary()?;
+        let binding = self.certificate_binding(machine).ok_or(INELIGIBLE)?;
+        let seed = self.new_introduction_seed(&binding).ok_or(INELIGIBLE)?;
+        if machine.is_empty()
+            || machine.len() > 64
+            || !machine.as_bytes()[0].is_ascii_alphanumeric()
+            || !machine
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        {
+            return Err(INELIGIBLE.into());
+        }
+        let window = PLACEHOLDER_INTRODUCTION_SECONDS
+            .parse()
+            .map_err(|_| "Invalid placeholder certificate introduction window.")?;
+        let deadline = now()?
+            .checked_add(window)
+            .filter(|seconds| *seconds <= crate::clock::MAX_UTC)
+            .ok_or(CLOCK)?;
+        let data = user_data(machine, deadline, seed, &binding.identity)?;
+        let authority = seed
+            .attest_authority_key(binding.identity.derivation_version, binding.identity.index)
+            .map_err(|_| crate::poc::wait::DERIVATION.to_string())?;
+        self.write_host_certificate(Record::Open {
+            binding,
+            route: Route::AttestCertificate,
+            authority: hex::encode(authority.public_key()),
+            deadline,
+        })
+        .await?;
+        Ok(data)
+    }
+
+    /// The certificate introduction is considered only when no installed-system pin is active.
+    /// Expiration, once seen, is also durable. The absolute deadline survives every unlock.
+    pub(crate) async fn host_certificate_open(
+        &mut self,
+        machine: &str,
+    ) -> Result<bool, pins::Refused> {
+        if self.certificate_introductions.is_empty() {
+            return Ok(false);
+        }
+        let Some(binding) = self.certificate_binding(machine) else {
+            return Ok(false);
+        };
+        let Some(intro) = self.introduction(&binding) else {
+            return Ok(false);
+        };
+        if intro.binding != binding
+            || !self.allocation.as_ref().is_some_and(|allocation| {
+                allocation.entries().iter().any(|entry| {
+                    entry.identity == binding.identity
+                        && matches!(
+                            entry.status,
+                            allocation::Status::Reserved | allocation::Status::Created
+                        )
+                })
+            })
+            || !self.pins.can_introduce(machine, &binding.identity)
+        {
+            return Ok(false);
+        }
+        match intro.state {
+            State::Open { deadline, .. } => {
+                if now().map_err(pins::Refused::Journal)? < deadline {
+                    return Ok(true);
+                }
+                self.authority.ordinary().map_err(pins::Refused::Journal)?;
+                self.write_host_certificate(Record::Expired { binding })
+                    .await
+                    .map_err(pins::Refused::Journal)?;
+            }
+            State::Expired => {}
+            State::Consumed { .. } => return Ok(false),
+        }
+        Err(pins::Refused::Introduction(Refusal::Expired))
+    }
+
+    /// Call from the SSH key-exchange callback, after proof of possession and before authentication.
+    pub async fn check_server_host_key(
+        &mut self,
+        machine: &str,
+        presented: &str,
+        certificate: Option<&Certificate>,
+    ) -> Result<(), pins::Refused> {
+        self.authority.ordinary().map_err(pins::Refused::Journal)?;
+        if !self.host_certificate_open(machine).await? {
+            return self
+                .check_host_key(machine, System::Installed, presented)
+                .await;
+        }
+        let binding = self
+            .certificate_binding(machine)
+            .ok_or(pins::Refused::Halted(Halt::NoPin))?;
+        let Some(Introduction {
+            state: State::Open {
+                authority,
+                deadline,
+            },
+            ..
+        }) = self.introduction(&binding)
+        else {
+            return Err(pins::Refused::Halted(Halt::NoPin));
+        };
+        let now = now().map_err(pins::Refused::Journal)?;
+        if now >= *deadline {
+            self.write_host_certificate(Record::Expired { binding })
+                .await
+                .map_err(pins::Refused::Journal)?;
+            return Err(pins::Refused::Introduction(Refusal::Expired));
+        }
+        let fingerprint = certificate
+            .and_then(|cert| certificate_key(cert, authority, machine, *deadline, now))
+            .filter(|key| key == presented)
+            .ok_or(pins::Refused::Introduction(Refusal::InvalidCertificate))?;
+        let installation = self.pins.current_installation(machine, &binding.identity);
+        self.write_host_certificate(Record::Consumed {
+            binding,
+            route: Route::AttestCertificate,
+            installation,
+            fingerprint,
+        })
+        .await
+        .map_err(pins::Refused::Journal)
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn host_certificate_removal(&self, machine: &str) -> Option<u64> {
+        let binding = self.certificate_binding(machine)?;
+        let installation = self.pins.current_installation(machine, &binding.identity);
+        if !self.pins.has_active_certificate(machine, &binding.identity) {
+            return None;
+        }
+        match self.introduction(&binding).map(|intro| &intro.state) {
+            Some(State::Consumed {
+                installation: accepted,
+                removed: false,
+            }) if *accepted == installation => Some(installation),
+            None => Some(installation),
+            _ => None,
+        }
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) async fn host_certificate_removed(
+        &mut self,
+        machine: &str,
+        installation: u64,
+    ) -> Result<(), String> {
+        self.authority.ordinary()?;
+        if self.host_certificate_removal(machine) != Some(installation) {
+            return Ok(());
+        }
+        let binding = self.certificate_binding(machine).ok_or(INELIGIBLE)?;
+        self.write_host_certificate(Record::Removed {
+            binding,
+            installation,
+        })
+        .await
+    }
+
+    async fn write_host_certificate(&mut self, record: Record) -> Result<(), String> {
+        let change = self.check_host_certificate_record(&record)?;
+        self.commit(&Event::HostCertificate(record)).await?;
+        self.apply_host_certificate_record(change);
+        Ok(())
+    }
+
+    pub(super) fn replay_host_certificate(&mut self, record: &Record) -> Result<(), String> {
+        let change = self.check_host_certificate_record(record)?;
+        self.apply_host_certificate_record(change);
+        Ok(())
+    }
+
+    fn check_host_certificate_record(
+        &self,
+        record: &Record,
+    ) -> Result<(Introduction, Option<crate::pins::Book>), String> {
+        let binding = match record {
+            Record::Open { binding, .. }
+            | Record::Expired { binding }
+            | Record::Consumed { binding, .. }
+            | Record::Removed { binding, .. } => binding,
+        };
+        if self.certificate_binding(&binding.machine).as_ref() != Some(binding) {
+            return Err(INELIGIBLE.into());
+        }
+        let current = self
+            .introduction(binding)
+            .filter(|intro| intro.binding == *binding);
+        let mut book = None;
+        let state = match (record, current.map(|intro| &intro.state)) {
+            (
+                Record::Open {
+                    authority,
+                    deadline,
+                    ..
+                },
+                None,
+            ) => {
+                let seed = self.new_introduction_seed(binding).ok_or(INELIGIBLE)?;
+                let key = seed
+                    .attest_authority_key(
+                        binding.identity.derivation_version,
+                        binding.identity.index,
+                    )
+                    .map_err(|_| crate::poc::wait::DERIVATION.to_string())?;
+                if *authority != hex::encode(key.public_key())
+                    || !(1..=crate::clock::MAX_UTC).contains(deadline)
+                {
+                    return Err(INELIGIBLE.into());
+                }
+                State::Open {
+                    authority: authority.clone(),
+                    deadline: *deadline,
+                }
+            }
+            (Record::Expired { .. }, Some(State::Open { .. })) => State::Expired,
+            (
+                Record::Consumed {
+                    installation,
+                    fingerprint,
+                    ..
+                },
+                Some(State::Open { .. }),
+            ) => {
+                book = Some(self.pins.certified(
+                    &binding.machine,
+                    &binding.identity,
+                    *installation,
+                    fingerprint,
+                )?);
+                State::Consumed {
+                    installation: *installation,
+                    removed: false,
+                }
+            }
+            (Record::Removed { installation, .. }, None)
+                if *installation
+                    == self
+                        .pins
+                        .current_installation(&binding.machine, &binding.identity)
+                    && self
+                        .pins
+                        .has_active_certificate(&binding.machine, &binding.identity) =>
+            {
+                State::Consumed {
+                    installation: *installation,
+                    removed: true,
+                }
+            }
+            (
+                Record::Removed { installation, .. },
+                Some(State::Consumed {
+                    installation: accepted,
+                    removed: false,
+                }),
+            ) if installation == accepted => State::Consumed {
+                installation: *accepted,
+                removed: true,
+            },
+            _ => return Err(INELIGIBLE.into()),
+        };
+        Ok((
+            Introduction {
+                binding: binding.clone(),
+                state,
+            },
+            book,
+        ))
+    }
+
+    fn apply_host_certificate_record(
+        &mut self,
+        (intro, book): (Introduction, Option<crate::pins::Book>),
+    ) {
+        if let Some(book) = book {
+            self.hold_to(&intro.binding.machine, book);
+        }
+        self.certificate_introductions
+            .retain(|old| old.binding.identity != intro.binding.identity);
+        self.certificate_introductions.push(intro);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;

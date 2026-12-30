@@ -11,6 +11,7 @@ pub enum Refused {
     /// `SEC-11`'s halt. `ConfirmsReset` is not an error: the machine answered with the pin its
     /// dispatched reset expected, and that is recorded.
     Halted(Halt),
+    Introduction(super::host_certificate::Refusal),
     /// The confirmation could not be recorded, so nothing is assumed from it.
     Journal(String),
 }

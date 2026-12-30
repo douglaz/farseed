@@ -7,9 +7,10 @@ use crate::dispatch::{Approval, CommandHold, DestructiveDisposition, DispatchRef
 use crate::jobs::{self, Evidence, Record};
 use crate::pins::{Book, Halt, System};
 use crate::poc::timings::{self, Mark, Timer};
-use crate::store::pins::Refused;
+use crate::store::{host_certificate, pins::Refused};
 use futures_util::{SinkExt, StreamExt};
 use pharos::{Observable, ObserveConfig};
+use russh::keys::ssh_key::Certificate;
 use russh::keys::ssh_key::private::{Ed25519Keypair, KeypairData};
 use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelMsg, client};
@@ -104,24 +105,42 @@ async fn access(
         jobs::Elevation,
         Option<crate::credential::HostKeyPin>,
     ),
-    String,
+    Refusal,
 > {
     if !target.stored {
         if target.profile != "v1" {
-            return Err(format!("unsupported relay profile: {}", target.profile));
+            return Err(Refusal::Failed(format!(
+                "unsupported relay profile: {}",
+                target.profile
+            )));
         }
         return Ok((target.clone(), jobs::Elevation::None, None));
     }
     let local = crate::worker::local();
     let mut local = local.lock().await;
-    let store = local.store().ok_or("locked before target resolution")?;
-    let (resolved, pins) = crate::poc::targets::resolve(store, &target.machine)?;
-    let pin = pins
-        .pin(&target.machine)
-        .ok_or("stored target pin missing")?;
+    let store = local
+        .store()
+        .ok_or_else(|| Refusal::Failed("locked before target resolution".into()))?;
+    let open = store
+        .host_certificate_open(&target.machine)
+        .await
+        .map_err(|why| match why {
+            Refused::Introduction(why) => Refusal::HostIntroduction(why),
+            Refused::Journal(why) => Refusal::Journal(why),
+            Refused::Halted(_) => Refusal::NoPin,
+        })?;
+    if open {
+        let record = store.poc_target(&target.machine).ok_or(Refusal::NoPin)?;
+        let endpoint =
+            crate::poc::targets::certificate_endpoint(store, record).map_err(Refusal::Failed)?;
+        return Ok((endpoint, record.elevation, None));
+    }
+    let (resolved, pins) =
+        crate::poc::targets::resolve(store, &target.machine).map_err(Refusal::Failed)?;
+    let pin = pins.pin(&target.machine).ok_or(Refusal::NoPin)?;
     let elevation = store
         .poc_target(&target.machine)
-        .ok_or("stored target missing")?
+        .ok_or(Refusal::NoPin)?
         .elevation;
     Ok((resolved, elevation, Some(pin)))
 }
@@ -132,6 +151,7 @@ pub enum Refusal {
     SignatureLowering(crate::modes::SignatureRefusal),
     /// No pin for the machine: refused before the relay is contacted (`CHN-R4`, `CNF-23`).
     NoPin,
+    HostIntroduction(host_certificate::Refusal),
     NoEntry(String),
     Unbound(String),
     Provenance,
@@ -175,6 +195,14 @@ pub enum Refusal {
 }
 
 impl Refusal {
+    fn access_message(self) -> String {
+        match self {
+            Self::HostIntroduction(why) => why.message().into(),
+            Self::Failed(why) | Self::Journal(why) => why,
+            _ => "stored target pin missing".into(),
+        }
+    }
+
     pub fn to_json(&self) -> Value {
         match self {
             Refusal::SignatureLowering(record) => {
@@ -192,6 +220,13 @@ impl Refusal {
             Refusal::NoEntry(machine) => json!({"refused":"no-entry","machine":machine}),
             Refusal::Provenance => json!({"refused":"provenance"}),
             Refusal::NoPin => json!({ "refused": "no-pin" }),
+            Refusal::HostIntroduction(why) => json!({
+                "refused": match why {
+                    host_certificate::Refusal::Expired => "host-introduction-expired",
+                    host_certificate::Refusal::InvalidCertificate => "host-certificate-refused",
+                },
+                "why": why.message(),
+            }),
             Refusal::NoCredentials => json!({ "refused": "no-credentials" }),
             Refusal::Relay { reason, close_code } => {
                 json!({ "refused": "relay", "reason": reason, "close_code": close_code })
@@ -300,7 +335,7 @@ struct PinCheck {
 impl PinCheck {
     /// Whether the session still holds and, with a presented key, whether the machine's pins
     /// admit it. The store decides and records in one hold of its lock.
-    async fn admit(&self, presented: Option<String>) -> Result<(), Stopped> {
+    async fn admit(&self, presented: Option<(String, Option<Certificate>)>) -> Result<(), Stopped> {
         // russh requires a Send callback future even on this single worker. The local
         // Store acquisition stays on the worker; only its one-shot answer crosses this
         // callback boundary. No transport or second state owner is created.
@@ -316,7 +351,7 @@ impl PinCheck {
             let current = owner.generation() == generation && owner.ordinary().is_ok();
             let verdict = async {
                 let store = local.store().ok_or(Stopped::Stale)?;
-                let checked = presented.as_deref().map_or(Ok(()), |key| {
+                let checked = presented.as_ref().map_or(Ok(()), |(key, _)| {
                     given.as_ref().unwrap_or_else(|| store.host_pins()).check(
                         &machine,
                         System::Installed,
@@ -335,8 +370,8 @@ impl PinCheck {
                     );
                 }
                 match presented {
-                    Some(key) if given.is_none() => store
-                        .check_host_key(&machine, System::Installed, &key)
+                    Some((key, certificate)) if given.is_none() => store
+                        .check_server_host_key(&machine, &key, certificate.as_ref())
                         .await
                         .map_err(Stopped::Refused),
                     _ => checked.map_err(|halt| Stopped::Refused(Refused::Halted(halt))),
@@ -389,7 +424,11 @@ impl client::Handler for PinCheck {
         }
         .to_string();
         *self.presented.lock().expect("pin check lock") = Some(presented.clone());
-        let verdict = self.admit(Some(presented)).await;
+        let certificate = match key {
+            PublicKeyOrCertificate::Certificate(cert) => Some(cert.clone()),
+            _ => None,
+        };
+        let verdict = self.admit(Some((presented, certificate))).await;
         let accepted = verdict.is_ok();
         *self.stopped.lock().expect("pin check lock") = verdict.err();
         if accepted {
@@ -435,7 +474,7 @@ pub(crate) async fn run_command_input(
     origin: Option<&std::rc::Rc<Session>>,
     #[cfg(feature = "tracer")] tamper_auth: bool,
 ) -> Result<CommandOutcome, Refusal> {
-    let (target, elevation, _) = access(target).await.map_err(Refusal::Failed)?;
+    let (target, elevation, _) = access(target).await?;
     let target = &target;
     let session = resolve(journal, &target.machine, origin).await?;
     journal
@@ -553,7 +592,7 @@ pub(crate) async fn run_command_input(
         }
         let (_, elevation, _) = access(target).await.map_err(|why| Refusal::Unresolved {
             call: seq,
-            why,
+            why: why.access_message(),
             evidence: None,
         })?;
         if stop.stopped() || ssh.is_closed() || journal.current(&session).await.is_err() {
@@ -894,7 +933,7 @@ pub async fn collect_jobs(
     target: &Target,
     #[cfg(feature = "tracer")] tamper_auth: bool,
 ) -> Result<Vec<Value>, Refusal> {
-    let (target, _, _) = access(target).await.map_err(Refusal::Failed)?;
+    let (target, _, _) = access(target).await?;
     let target = &target;
     let stop = wait::Stop::collection();
     let session = resolve(journal, &target.machine, None).await?;
@@ -1067,7 +1106,7 @@ async fn resend_missing(
     } else {
         None
     };
-    let (_, elevation, _) = access(target).await.map_err(Refusal::Failed)?;
+    let (_, elevation, _) = access(target).await?;
     let Some(launch) = journal
         .prepare_recovery_launch(session, call, job, elevation, pinned)
         .await
@@ -1257,7 +1296,7 @@ pub(crate) async fn probe_read(
     keep_tail: bool,
     deadline_ms: i32,
 ) -> Result<ProbeOutput, Refusal> {
-    let (target, _, _) = access(target).await.map_err(Refusal::Failed)?;
+    let (target, _, _) = access(target).await?;
     let stop = wait::Stop::collection();
     let _deadline = Deadline::arm(&stop, deadline_ms)
         .ok_or_else(|| Refusal::Failed("no deadline timer".into()))?;
@@ -1546,7 +1585,7 @@ async fn read_job_record(
     if super::inference::ending() {
         return Err("sessions ended before record was read".into());
     }
-    let (_, elevation, _) = access(target).await?;
+    let (_, elevation, _) = access(target).await.map_err(Refusal::access_message)?;
     if super::inference::ending() {
         return Err("sessions ended before record was read".into());
     }
@@ -1781,16 +1820,15 @@ async fn connect(
     #[cfg(feature = "tracer")] tamper_auth: bool,
 ) -> Result<(Ssh, String, String, Link), Refusal> {
     stop.associate(&session.identity);
-    let (target, _, stored_pin) = access(target).await.map_err(Refusal::Failed)?;
+    let (target, elevation, stored_pin) = access(target).await?;
     let target = &target;
-    // CHN-R4: with no pin there is nothing to check a key against, so nothing is contacted.
+    let introduced = target.stored && stored_pin.is_none();
     let pinned = if target.stored {
         stored_pin
     } else {
-        pins.pin(&target.machine)
+        Some(pins.pin(&target.machine).ok_or(Refusal::NoPin)?)
     }
-    .ok_or(Refusal::NoPin)?
-    .0;
+    .map(|pin| pin.0);
     if !journal.has_keys() {
         return Err(Refusal::NoCredentials);
     }
@@ -1809,7 +1847,12 @@ async fn connect(
         .map_err(|e| Refusal::Failed(format!("ssh client key: {e}")))?
     };
 
-    let url = target.contact_url(Some(&pinned)).map_err(Refusal::Failed)?;
+    let url = if introduced {
+        target.certificate_contact_url()
+    } else {
+        target.contact_url(pinned.as_deref())
+    }
+    .map_err(Refusal::Failed)?;
     #[cfg(feature = "tracer")]
     crate::local_network::check(&url).map_err(|why| Refusal::Failed(why.into()))?;
     let cycle = journal.cycle();
@@ -1824,6 +1867,9 @@ async fn connect(
         let back_off = (not_before - relay_now()?).ceil();
         if back_off > 0.0 {
             relay_wait(back_off as i32, stop).await?;
+        }
+        if introduced && &access(target).await?.0 != target {
+            return Err(Refusal::Provenance);
         }
         let websocket_timing = Timer::new(cycle, Mark::WebsocketOpen);
         // A relay that accepts the connection and then says nothing ends as a lost connection.
@@ -1894,6 +1940,9 @@ async fn connect(
         if stop.stopped() {
             return Err(Refusal::Journal("stale relay continuation".into()));
         }
+        if introduced && &access(target).await?.0 != target {
+            return Err(Refusal::Provenance);
+        }
         *slot = Some(relay_now()?);
         ws.send(WsMessage::Text(auth.to_string()))
             .await
@@ -1941,7 +1990,8 @@ async fn connect(
     let stopped = Arc::new(Mutex::new(None));
     let handler = PinCheck {
         machine: target.machine.clone(),
-        given: (!target.stored).then(|| Book::given(&target.machine, &pinned)),
+        given: (!target.stored)
+            .then(|| Book::given(&target.machine, pinned.as_deref().expect("given pin"))),
         presented: presented.clone(),
         stopped: stopped.clone(),
         generation: crate::lifecycle::owner().generation(),
@@ -1951,9 +2001,25 @@ async fn connect(
     };
     // ADR-0024: russh's own keepalive and inactivity timeout need a tokio timer the browser does
     // not have; `Watch` does both on the browser's timer.
+    let pending_removal = if target.stored {
+        let local = crate::worker::local();
+        let mut local = local.lock().await;
+        local
+            .store()
+            .ok_or(Refusal::NoPin)?
+            .host_certificate_removal(&target.machine)
+            .is_some()
+    } else {
+        false
+    };
     let host_keys = crate::pins::HOST_KEY_ALGORITHMS.iter();
     let config = Arc::new(client::Config {
         preferred: russh::Preferred {
+            host_key_certificates: if introduced || pending_removal {
+                std::borrow::Cow::Borrowed(&[ssh_key::Algorithm::Ed25519])
+            } else {
+                Default::default()
+            },
             key: host_keys
                 .map(|name| name.parse().expect("a host-key algorithm"))
                 .collect(),
@@ -1980,12 +2046,13 @@ async fn connect(
             };
             return Err(match refused {
                 Some(Refused::Halted(Halt::Mismatch)) => Refusal::HostKey {
-                    pinned,
+                    pinned: pinned.unwrap_or_else(|| "the installed host key".into()),
                     presented: presented.unwrap_or_default(),
                 },
                 Some(Refused::Halted(Halt::NoPin)) => Refusal::NoPin,
                 Some(Refused::Halted(Halt::ConfirmsReset)) => Refusal::ResetLanded,
                 Some(Refused::Journal(why)) => Refusal::Journal(why),
+                Some(Refused::Introduction(why)) => Refusal::HostIntroduction(why),
                 _ if watch.stalled() => Refusal::Transport(crate::poc::wait::STALLED.into()),
                 _ if websocket.ready_state() >= web_sys::WebSocket::CLOSING => {
                     Refusal::Transport(format!("ssh: {e}"))
@@ -2019,6 +2086,10 @@ async fn connect(
     if !auth.success() {
         return Err(Refusal::Failed(format!("authentication refused: {auth:?}")));
     }
+    if introduced || pending_removal {
+        journal.holds(session).await?;
+        remove_host_certificate(&ssh, journal, session, target, elevation).await?;
+    }
     #[cfg(feature = "tracer")]
     {
         crate::testonly::session_point("session_connected").await;
@@ -2033,12 +2104,64 @@ async fn connect(
     *watch.state.ssh.borrow_mut() = std::rc::Rc::downgrade(&ssh);
     Ok((
         ssh,
-        pinned,
+        pinned.unwrap_or_else(|| host_key.clone()),
         host_key,
         Link {
             _socket: socket,
             _watch: watch,
         },
+    ))
+}
+
+/// A fixed first-session command. A lost reply leaves cleanup pending on the pinned key.
+async fn remove_host_certificate(
+    ssh: &client::Handle<PinCheck>,
+    journal: &dyn Opens,
+    session: &Session,
+    target: &Target,
+    elevation: jobs::Elevation,
+) -> Result<(), Refusal> {
+    let local = crate::worker::local();
+    let installation = {
+        let mut local = local.lock().await;
+        local
+            .store()
+            .ok_or(Refusal::NoPin)?
+            .host_certificate_removal(&target.machine)
+    };
+    let Some(installation) = installation else {
+        return Ok(());
+    };
+    let mut channel = ssh
+        .channel_open_session()
+        .await
+        .map_err(|e| Refusal::Transport(e.to_string()))?;
+    journal.holds(session).await?;
+    channel
+        .exec(
+            true,
+            jobs::fixed_read(host_certificate::REMOVE_CERTIFICATE, elevation),
+        )
+        .await
+        .map_err(|e| Refusal::Transport(e.to_string()))?;
+    while let Some(message) = channel.wait().await {
+        match message {
+            ChannelMsg::ExitStatus { exit_status: 0 } => {
+                journal.holds(session).await?;
+                let mut local = local.lock().await;
+                return local
+                    .store()
+                    .ok_or(Refusal::NoPin)?
+                    .host_certificate_removed(&target.machine, installation)
+                    .await
+                    .map_err(Refusal::Journal);
+            }
+            ChannelMsg::ExitStatus { .. } | ChannelMsg::Failure | ChannelMsg::Close => break,
+            _ => {}
+        }
+    }
+    Err(Refusal::Failed(
+        "The first session could not remove sshd's host certificate setting.".into(),
     ))
 }
 

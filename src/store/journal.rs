@@ -17,7 +17,9 @@ pub(super) const JOURNAL_VERSION: u64 = 5;
 /// readable by 1.0, and 1.0 refuses one that does, unchanged. 7 does the same for the records a
 /// build that reads 6 cannot read: T3 Code as a tool, its connection, and approved requirements that
 /// a new tool adds to.
-pub(super) const NEWEST_JOURNAL_VERSION: u64 = 7;
+/// 8 carries certificate introductions and restored certificate pin provenance.
+pub(super) const NEWEST_JOURNAL_VERSION: u64 = 8;
+const T3_JOURNAL_VERSION: u64 = 7;
 const LATER_THAN_1_0: u64 = 6;
 
 /// A vault from a later format is refused before anything is written (`docs/upgrade.md`).
@@ -30,8 +32,13 @@ version did not open it. Open it with that version or a later one.";
 /// deletion, a host-pin observation, or the standard setup; and it refuses a restored target
 /// under a later profile revision than its own.
 fn version_of(event: &Event) -> u64 {
-    if needs_7(event) {
+    if matches!(event, Event::HostCertificate(_))
+        || matches!(event, Event::PocRestoredTarget(target) if target.needs_certificate_journal())
+    {
         return NEWEST_JOURNAL_VERSION;
+    }
+    if needs_7(event) {
+        return T3_JOURNAL_VERSION;
     }
     let later = match event {
         Event::PaidPass(_)
@@ -314,7 +321,9 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Event, String> {
         Some(version) if version > newest_readable() => {
             return Err(format!("{NEWER} {UNCHANGED}"));
         }
-        Some(2 | 4 | JOURNAL_VERSION | LATER_THAN_1_0 | NEWEST_JOURNAL_VERSION) => (),
+        Some(
+            2 | 4 | JOURNAL_VERSION | LATER_THAN_1_0 | T3_JOURNAL_VERSION | NEWEST_JOURNAL_VERSION,
+        ) => (),
         Some(_) => return Err(format!("unknown journal version. {UNCHANGED}")),
     }
     let _: Unique = serde_json::from_slice(bytes)
@@ -323,6 +332,11 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Event, String> {
         .map_err(|_| format!("journal decoding failed. {UNCHANGED}"))?;
     // Format 6 brought this record, so an earlier wrapper never held one.
     if matches!(wrapper.event, Event::HostPin(_)) && version.0 < Some(LATER_THAN_1_0) {
+        return Err(format!("journal decoding failed. {UNCHANGED}"));
+    }
+    if version_of(&wrapper.event) == NEWEST_JOURNAL_VERSION
+        && version.0 != Some(NEWEST_JOURNAL_VERSION)
+    {
         return Err(format!("journal decoding failed. {UNCHANGED}"));
     }
     Ok(wrapper.event)

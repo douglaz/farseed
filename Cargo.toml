@@ -94,6 +94,8 @@ bip39 = { version = "2", default-features = false }
 bip32 = { version = "0.5", default-features = false, features = ["secp256k1"] }
 bs58 = { version = "0.5", default-features = false, features = ["alloc", "check"] }
 syn = { version = "2", features = ["full", "visit"] }
+russh = { version = "0.65", default-features = false, features = ["ring"] }
+tokio = { version = "1", default-features = false, features = ["net", "rt", "sync", "time", "macros"] }
 
 [profile.release]
 opt-level = "s"
