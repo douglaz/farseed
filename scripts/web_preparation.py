@@ -198,7 +198,12 @@ def build(root, variant, lock, locator):
     with (target / ".web-consumption.lock").open("a") as consumption:
         fcntl.flock(consumption, fcntl.LOCK_EX)
         features = ["--features", "tracer"] if variant == "tracer" else []
-        command(["cargo", "build", "--locked", "--release", "-p", "tau-web",
+        profile = (
+            ["--config", 'profile.release.package.tau-web.opt-level="z"']
+            if variant == "served"
+            else []
+        )
+        command(["cargo", *profile, "build", "--locked", "--release", "-p", "tau-web",
                  "--target", "wasm32-unknown-unknown", "--target-dir", str(target), *features],
                 (lock, consumption.fileno()), os.environ | {"CARGO_ENCODED_RUSTFLAGS": flags})
         with tempfile.TemporaryDirectory(prefix=f".{variant}-", dir=root / "dist") as temporary:
