@@ -40,8 +40,12 @@ impl ExtensionRead {
             .checked_mul(1000)
     }
 
-    fn can_extend(&self, now_ms: u64) -> bool {
-        matches!(self.state.as_str(), "running" | "stopped")
+    fn can_extend(&self) -> bool {
+        !matches!(self.state.as_str(), "deleted" | "cancellation_scheduled")
+    }
+
+    fn can_fund(&self, now_ms: u64) -> bool {
+        self.can_extend()
             && self
                 .grace_ends_at
                 .as_ref()
@@ -138,9 +142,12 @@ impl Extension {
 
     fn revival_observed(&self, read: &ExtensionRead) -> bool {
         read.state == "running"
-            || self
-                .prior_grace_end()
-                .is_some_and(|end| Self::revival_failed(read, end))
+            || self.prior_grace_end().is_some_and(|end| {
+                read.grace_ends_at
+                    .as_deref()
+                    .is_some_and(|current| current != end)
+                    || Self::revival_failed(read, end)
+            })
     }
 
     fn view(&self, observed: Option<&ExtensionRead>) -> Value {
@@ -228,6 +235,15 @@ impl<S: Storage> Store<S> {
         extension: Extension,
         read: Option<&ExtensionRead>,
     ) -> Result<Value, String> {
+        self.record_revival(&extension, read).await?;
+        Ok(self.provisiond_extensions[&extension.key].view(read))
+    }
+
+    async fn record_revival(
+        &mut self,
+        extension: &Extension,
+        read: Option<&ExtensionRead>,
+    ) -> Result<(), String> {
         if let Some(read) =
             read.filter(|read| extension.reviving(None) && extension.revival_observed(read))
         {
@@ -236,9 +252,8 @@ impl<S: Storage> Store<S> {
                 read: read.clone(),
             })
             .await?;
-            return Ok(self.provisiond_extensions[&extension.key].view(Some(read)));
         }
-        Ok(extension.view(read))
+        Ok(())
     }
 
     pub(super) fn extension_open(&self, purchase: &Purchase) -> bool {
@@ -292,11 +307,9 @@ impl<S: Storage> Store<S> {
                     || !provisiond::number(&json!(approval.additional_seconds))
                         .is_some_and(|n| n > 0)
                     || provisiond::number(&json!(approval.max_commitment_sats)).is_none()
-                    || !read.can_extend(read.observed_at_ms)
+                    || !read.can_extend()
                     || !self.extension_can_start(&purchase)
-                    || self.latest_extension(&purchase).is_some_and(|prior| {
-                        prior.open() || prior.lost() || prior.reviving(Some(read))
-                    })
+                    || self.extension_open(&purchase)
                 {
                     return Err(REFUSED.into());
                 }
@@ -334,7 +347,7 @@ impl<S: Storage> Store<S> {
                         .is_none_or(|current| current.key != *key)
                     || self.extension_account(&purchase)?.scope != extension.enrollment
                     || !self.extension_can_start(&purchase)
-                    || !before.can_extend(before.observed_at_ms)
+                    || !before.can_extend()
                 {
                     return Err(REFUSED.into());
                 }
@@ -442,6 +455,9 @@ impl<S: Storage> Store<S> {
                 prior.before.clone()
             })
             .ok_or(REFUSED)?;
+        if let Some(prior) = self.latest_extension(&purchase).cloned() {
+            self.record_revival(&prior, observed.as_ref()).await?;
+        }
         let key = provisioning::new_order_id()?;
         self.commit_extension(ExtensionRecord::Approved {
             origin: origin.into(),
@@ -517,7 +533,7 @@ impl<S: Storage> Store<S> {
         }
         let observed = self.read_extension_machine(api, &purchase, now_ms).await?;
         let before = observed.as_ref().unwrap_or(&extension.read);
-        if !before.can_extend(observed_now(now_ms)) {
+        if !before.can_extend() {
             return Ok(json!({"phase":"extension_unavailable","observed":observed}));
         }
         if let Some(funding) = self
@@ -525,9 +541,6 @@ impl<S: Storage> Store<S> {
             .await?
         {
             return Ok(funding);
-        }
-        if !before.can_extend(observed_now(now_ms)) {
-            return Ok(json!({"phase":"extension_unavailable","observed":observed}));
         }
         let path = format!(
             "/v1/machines/{}/actions/extend-runway",
@@ -584,6 +597,11 @@ impl<S: Storage> Store<S> {
                 json!({"phase":"extension_needs_fresh_read","deposit_sats":gap}),
             ));
         };
+        if !before.can_fund(observed_now(now_ms)) {
+            return Ok(Some(
+                json!({"phase":"extension_unavailable","observed":before}),
+            ));
+        }
         let account = self.spending_account(origin)?;
         let had_invoice = self
             .latest_deposit(account)
@@ -613,7 +631,7 @@ impl<S: Storage> Store<S> {
                 ));
             }
         }
-        if !before.can_extend(observed_now(now_ms)) {
+        if !before.can_fund(observed_now(now_ms)) {
             return Ok(Some(
                 json!({"phase":"extension_unavailable","observed":before}),
             ));

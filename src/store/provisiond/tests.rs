@@ -2011,6 +2011,7 @@ fn provisiond_extension_funding_keeps_grace_and_the_approved_send_separate() {
     let view = block_on(expired_store.provisiond_read_at(&mut api, ORIGIN, read, 5000)).unwrap();
     assert!(view["lightning"]["invoice"].is_null());
     api.reply(200, grace.clone());
+    balance(&mut api, 0);
     assert_eq!(
         advance(&mut expired_store, &mut api, 5000)["phase"],
         "extension_unavailable"
@@ -2027,11 +2028,14 @@ fn provisiond_extension_funding_keeps_grace_and_the_approved_send_separate() {
         advance(&mut store, &mut api, 2000)["phase"],
         "extension_reviving"
     );
-    api.reply(200, runway_view("1970-01-01T00:02:20Z"));
-    assert_eq!(
-        advance(&mut store, &mut api, 3000)["observed"]["state"],
-        "running"
-    );
+    let mut store = reopen(&store);
+    let mut grace_again = runway_view("1970-01-01T00:02:20Z");
+    grace_again["state"] = json!("stopped");
+    grace_again["grace"] = json!({"ends_at":"1970-01-01T00:03:00Z"});
+    api.reply(200, grace_again.clone());
+    let status = advance(&mut store, &mut api, 150_000);
+    assert_eq!(status["phase"], "extension_accepted");
+    assert_eq!(status["revival"]["grace_ends_at"], "1970-01-01T00:03:00Z");
     assert_eq!(
         api.requests
             .iter()
@@ -2041,18 +2045,15 @@ fn provisiond_extension_funding_keeps_grace_and_the_approved_send_separate() {
     );
     let mut store = reopen(&store);
     api.replies.push_back(None);
-    let offline = advance(&mut store, &mut api, 3100);
+    let offline = advance(&mut store, &mut api, 150_001);
     assert_eq!(offline["phase"], "extension_accepted");
     assert!(offline["observed"].is_null());
-    let mut grace_again = runway_view("1970-01-01T00:02:20Z");
-    grace_again["state"] = json!("stopped");
-    grace_again["grace"] = json!({"ends_at":"1970-01-01T00:03:00Z"});
     api.reply(200, grace_again);
     let next = block_on(store.provisiond_approve_extension(
         &mut api,
         ORIGIN,
         extension_approval(),
-        150_000,
+        150_002,
     ))
     .unwrap();
     assert_ne!(next["extension_key"], offline["extension_key"]);
