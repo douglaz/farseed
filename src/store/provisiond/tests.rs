@@ -1181,25 +1181,9 @@ fn provisiond_lost_delete_stops_contact_only_after_exact_deletion_evidence() {
             .count(),
         1
     );
-    let old_index = store.dispatch.approved_entries["machine-a"]
-        .approved
-        .identity
-        .index;
-    approve(&mut store, &mut api, "machine-a");
-    let store = reopen(&store);
-    assert_ne!(
-        store.dispatch.approved_entries["machine-a"]
-            .approved
-            .identity
-            .index,
-        old_index
-    );
-    assert_eq!(
-        store
-            .dispatch
-            .check_contact(&crate::dispatch::Target::AllocationIndex(old_index)),
-        Err(crate::dispatch::RequestRefusal::Deleted)
-    );
+    let result = block_on(store.provisiond_approve(&mut api, ORIGIN, approval("machine-a", 800)));
+    assert!(matches!(result, Ok(view) if view["phase"] == "name_already_used"));
+    assert!(store.check_bound_contact(&live, "machine-a").is_err());
 }
 
 #[test]

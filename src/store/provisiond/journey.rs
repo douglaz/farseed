@@ -220,6 +220,9 @@ impl<S: Storage> Store<S> {
         origin: &str,
         approval: Approval,
     ) -> Result<Value, String> {
+        if self.provisiond_name_used(&approval.machine) {
+            return Ok(json!({"phase":"name_already_used"}));
+        }
         let mut approval = approval;
         let provider = approval.offer["provider_account"].as_str().ok_or(REFUSED)?;
         let offers = self
@@ -313,6 +316,7 @@ impl<S: Storage> Store<S> {
         if self
             .balance_account(&plan.origin)
             .is_none_or(|account| account.scope != plan.account)
+            || self.provisiond_name_used(&plan.approval.machine)
             || self.provisiond_attempts.contains_key(&plan.create_key)
             || (plan.prior_deposit.as_ref()
                 != self
@@ -341,15 +345,7 @@ impl<S: Storage> Store<S> {
             if prior.endpoint.is_some() || !replaceable {
                 return Err(REFUSED.into());
             }
-            self.release_purchase_entry(&mut dispatch, &prior.plan, false)?;
-        }
-        if let Ok(prior) = self.purchase_for_entry(&plan.origin, &plan.approval.machine)
-            && prior.gone.is_some()
-            && dispatch
-                .approved_entries
-                .contains_key(&plan.approval.machine)
-        {
-            self.release_purchase_entry(&mut dispatch, &prior.plan, true)?;
+            self.release_purchase_entry(&mut dispatch, &prior.plan)?;
         }
         if !(match plan.profile.as_str() {
             "v1" => crate::poc::targets::valid_relay(&plan.approval.relay),
@@ -371,19 +367,9 @@ impl<S: Storage> Store<S> {
         Ok((dispatch, allocation))
     }
 
-    fn release_purchase_entry(
-        &self,
-        dispatch: &mut Dispatch,
-        plan: &Plan,
-        gone: bool,
-    ) -> Result<(), String> {
+    fn release_purchase_entry(&self, dispatch: &mut Dispatch, plan: &Plan) -> Result<(), String> {
         let old = &plan.approval.machine;
-        if (!gone && self.poc_targets.contains_key(old))
-            || (gone
-                && self
-                    .sessions
-                    .iter()
-                    .any(|s| !s.ended.get() && s.bound_set.contains(old)))
+        if self.poc_targets.contains_key(old)
             || dispatch
                 .approved_entries
                 .get(old)
@@ -393,13 +379,26 @@ impl<S: Storage> Store<S> {
         }
         dispatch.approved_entries.remove(old);
         dispatch.poc_approvals.remove(old);
-        if gone {
-            dispatch.retire_provisiond_entry(old);
-        }
         dispatch.associations.retain(|association| {
             association.target != crate::dispatch::Target::AllocationIndex(plan.identity.index)
         });
         Ok(())
+    }
+
+    fn provisiond_name_used(&self, machine: &str) -> bool {
+        self.provisiond_purchases
+            .values()
+            .chain(self.provisiond_owned.values())
+            .any(|purchase| {
+                purchase.plan.approval.machine == machine
+                    && (purchase.vendor_machine.is_some()
+                        || purchase.late_machine.is_some()
+                        || self
+                            .accepted_create(&purchase.plan)
+                            .is_some_and(|operation| {
+                                provisiond::id(&operation["machine_id"]).is_some()
+                            }))
+            })
     }
 
     pub(super) fn provisiond_has_machine(&self, account: &BalanceAccount) -> bool {
@@ -723,12 +722,6 @@ impl<S: Storage> Store<S> {
                 dispatch
                     .poc_approvals
                     .insert(plan.approval.machine.clone(), number);
-                if self
-                    .purchase_for_entry(&plan.origin, &plan.approval.machine)
-                    .is_ok_and(|p| p.gone.is_some())
-                {
-                    self.poc_targets.remove(&plan.approval.machine);
-                }
                 if let Some(prior) = self.provisiond_purchases.remove(&plan.origin)
                     && let Some(id) = &prior.vendor_machine
                 {
@@ -804,7 +797,7 @@ impl<S: Storage> Store<S> {
 
     fn restore_purchase_entry(&self, origin: &str, next: &Purchase) -> Result<Dispatch, String> {
         let mut dispatch = self.measured_dispatch_copy();
-        self.release_purchase_entry(&mut dispatch, &self.purchase_for(origin)?.plan, false)?;
+        self.release_purchase_entry(&mut dispatch, &self.purchase_for(origin)?.plan)?;
         dispatch.apply_restored_machine(next.plan.entry()?, None)?;
         dispatch
             .poc_approvals
