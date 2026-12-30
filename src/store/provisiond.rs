@@ -1007,7 +1007,6 @@ impl<S: Storage> Store<S> {
         api: &mut impl provisiond::Transport,
         origin: &str,
         press: bool,
-        initial: bool,
         now_ms: u64,
     ) -> Result<Option<Value>, String> {
         let account = self.spending_account(origin)?;
@@ -1030,11 +1029,9 @@ impl<S: Storage> Store<S> {
             if fresh.get("phase").is_some() || fresh.get("refused").is_some() {
                 return Ok(Some(fresh));
             }
-            let credited = provisiond::number(&fresh["credited_sats"]);
-            if (press
+            if press
                 && (fresh["expired"] == true || fresh["lightning"]["cancelled"] == true)
-                && credited == Some(0))
-                || (initial && credited.is_some_and(|amount| amount > 0))
+                && fresh["credited_sats"] == 0
             {
                 return Ok(None);
             }
@@ -1445,15 +1442,21 @@ impl<S: Storage> Store<S> {
         another_deposit: bool,
         now_ms: u64,
     ) -> Result<Value, String> {
-        if let Some(view) = self
-            .deposit_progress(api, origin, another_deposit, false, now_ms)
-            .await?
+        let progress = self
+            .deposit_progress(api, origin, another_deposit, now_ms)
+            .await?;
+        let credited = progress.as_ref().is_some_and(journey::deposit_credited);
+        if let Some(view) = progress
+            && !credited
         {
             return Ok(view);
         }
         let balance = self
             .provisiond_read_at(api, origin, Read::Balance, now_ms)
             .await?;
+        if credited && !another_deposit {
+            return Ok(balance);
+        }
         let Some(minimum) = provisiond::number(&balance["activation_minimum_sats"]) else {
             return Ok(balance);
         };

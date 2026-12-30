@@ -802,9 +802,10 @@ fn provisiond_a_smaller_plan_does_not_offer_the_earlier_larger_invoice() {
     assert!(view["deposit"]["lightning"]["invoice"].is_null());
     balance(&mut api, 0);
     api.reply(200, open);
-    api.reply(200, deposit_amount(300));
+    balance(&mut api, 50);
+    api.reply(200, deposit_amount(250));
     let view = advance(&mut store, &mut api, true);
-    assert_eq!(view["deposit"]["requested_sats"], 300);
+    assert_eq!(view["deposit"]["requested_sats"], 250);
     assert!(view["deposit"]["lightning"]["invoice"].is_string());
 }
 
@@ -1286,4 +1287,90 @@ fn provisiond_followup_mint_requires_a_definitive_first_refusal() {
             assert!(reopen(&store).provisiond_mints.contains_key(ORIGIN));
         }
     }
+}
+
+#[test]
+fn provisiond_followup_credited_purchase_reads_balance_before_funding_again() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    approve(&mut store, &mut api, "machine-a");
+    let advance = |store: &mut Store<MemoryStorage>, api: &mut Script| {
+        block_on(store.provisiond_advance(api, &mut IntroductionStub, ORIGIN, false, true, 1000))
+            .unwrap()
+    };
+    balance(&mut api, 0);
+    api.reply(200, deposit());
+    assert_eq!(advance(&mut store, &mut api)["deposit"]["id"], DEPOSIT);
+    let mut store = reopen(&store);
+    balance(&mut api, 0);
+    let mut credited = deposit();
+    credited["credited_sats"] = json!(800);
+    credited["expired"] = json!(false);
+    api.reply(200, credited);
+    balance(&mut api, 800);
+    api.reply(200, json!({"offers":[]}));
+    assert_eq!(advance(&mut store, &mut api)["phase"], "not_on_sale");
+    assert!(api.replies.is_empty());
+    assert_eq!(
+        api.requests
+            .iter()
+            .filter(|r| r.0 == "/v1/deposits")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn provisiond_followup_credited_activation_reads_balance_and_requires_a_new_press() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    let pending =
+        json!({"error":{"kind":"not_activated","details":{"activation_minimum_sats":100}}});
+    let activate = |store: &mut Store<MemoryStorage>, api: &mut Script, press| {
+        block_on(store.provisiond_activate(api, ORIGIN, 0, press, 1000)).unwrap()
+    };
+    api.reply(403, pending.clone());
+    api.reply(200, deposit_amount(100));
+    assert_eq!(
+        activate(&mut store, &mut api, false)["deposit"]["id"],
+        DEPOSIT
+    );
+
+    let mut credited = deposit_amount(100);
+    credited["credited_sats"] = json!(100);
+    credited["expired"] = json!(false);
+    api.reply(200, credited.clone());
+    balance(&mut api, 100);
+    assert_eq!(activate(&mut store, &mut api, true)["available_sats"], 100);
+
+    api.reply(200, credited.clone());
+    api.reply(403, pending.clone());
+    assert_eq!(
+        activate(&mut store, &mut api, false)["phase"],
+        "not_activated"
+    );
+    assert_eq!(
+        api.requests
+            .iter()
+            .filter(|r| r.0 == "/v1/deposits")
+            .count(),
+        1
+    );
+
+    api.reply(200, credited);
+    api.reply(403, pending);
+    api.reply(200, deposit_amount(100));
+    assert_eq!(
+        activate(&mut store, &mut api, true)["deposit"]["id"],
+        DEPOSIT
+    );
+    assert_eq!(
+        api.requests
+            .iter()
+            .filter(|r| r.0 == "/v1/deposits")
+            .count(),
+        2
+    );
 }

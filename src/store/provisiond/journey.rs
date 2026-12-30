@@ -829,37 +829,53 @@ impl<S: Storage> Store<S> {
         now_ms: u64,
     ) -> Result<Option<Value>, String> {
         let origin = &plan.origin;
-        let balance = self.provisiond_read(api, origin, Read::Balance).await?;
-        let Some(gap) = funding_gap(&balance, plan.approval.max_commitment_sats) else {
-            return Ok(Some(balance));
+        let balance = self
+            .provisiond_read_at(api, origin, Read::Balance, now_ms)
+            .await?;
+        let mut gap = match approved_funding_gap(plan, balance) {
+            Ok(gap) => gap,
+            Err(view) => return Ok(Some(view)),
         };
-        if provisiond::number(&balance["activation_minimum_sats"])
-            .is_some_and(|minimum| minimum > plan.activation_minimum_sats)
-        {
-            return Ok(Some(
-                json!({"phase":"activation_minimum_changed","deposit_sats":gap}),
-            ));
-        }
-        let initial = self.provisiond_latest_deposits.get(origin) == plan.prior_deposit.as_ref();
+        let latest = self.provisiond_latest_deposits.get(origin);
+        let initial = latest == plan.prior_deposit.as_ref();
+        let had_invoice = latest
+            .and_then(|key| self.provisiond_attempts.get(key))
+            .is_some_and(|attempt| {
+                attempt.intent.tenant == plan.account && attempt.accepted.is_some()
+            });
         let progress = self
-            .deposit_progress(api, origin, another_deposit && gap != 0, initial, now_ms)
+            .deposit_progress(api, origin, another_deposit && gap != 0, now_ms)
             .await;
         if gap == 0 {
             return Ok(None);
         }
-        if let Some(mut view) = progress? {
-            // An open invoice from an earlier approval may ask for more than this one allows.
-            let above = initial
-                && view["deposit"]["lightning"]["invoice"].is_string()
-                && provisiond::number(&view["deposit"]["requested_sats"])
-                    .is_none_or(|requested| requested > gap);
-            if !above {
-                return Ok(Some(view));
+        let mut progress = progress?;
+        let credited = progress.as_ref().is_some_and(deposit_credited);
+        let replacing_invoice = another_deposit
+            && initial
+            && progress
+                .as_ref()
+                .is_some_and(|view| invoice_above(view, gap));
+        if credited || had_invoice && (progress.is_none() || replacing_invoice) {
+            let balance = self
+                .provisiond_read_at(api, origin, Read::Balance, now_ms)
+                .await?;
+            gap = match approved_funding_gap(plan, balance) {
+                Ok(0) => return Ok(None),
+                Ok(gap) => gap,
+                Err(view) => return Ok(Some(view)),
+            };
+        }
+        if let Some(view) = progress.as_mut()
+            && !(credited && (initial || another_deposit))
+        {
+            if !initial || !invoice_above(view, gap) {
+                return Ok(progress);
             }
             if !another_deposit {
                 view["deposit"]["lightning"]["invoice"] = Value::Null;
                 view["above_approval"] = json!(true);
-                return Ok(Some(view));
+                return Ok(progress);
             }
         }
         self.submit_deposit(api, origin, gap, now_ms)
@@ -1348,6 +1364,28 @@ fn gone_view(machine: &Value, at: u64) -> Value {
 
 fn order_unresolved(attempt: &Attempt) -> bool {
     attempt.accepted.is_none() && (attempt.refusal.is_none() || attempt.earlier_unanswered)
+}
+
+fn approved_funding_gap(plan: &Plan, balance: Value) -> Result<u64, Value> {
+    let Some(gap) = funding_gap(&balance, plan.approval.max_commitment_sats) else {
+        return Err(balance);
+    };
+    if provisiond::number(&balance["activation_minimum_sats"])
+        .is_some_and(|minimum| minimum > plan.activation_minimum_sats)
+    {
+        return Err(json!({"phase":"activation_minimum_changed","deposit_sats":gap}));
+    }
+    Ok(gap)
+}
+
+fn invoice_above(view: &Value, gap: u64) -> bool {
+    view["deposit"]["lightning"]["invoice"].is_string()
+        && provisiond::number(&view["deposit"]["requested_sats"])
+            .is_none_or(|requested| requested > gap)
+}
+
+pub(super) fn deposit_credited(view: &Value) -> bool {
+    provisiond::number(&view["deposit"]["credited_sats"]).is_some_and(|amount| amount > 0)
 }
 
 fn funding_gap(balance: &Value, maximum: u64) -> Option<u64> {
