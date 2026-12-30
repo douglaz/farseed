@@ -90,6 +90,11 @@ pub(crate) enum Record {
         key: String,
         id: String,
     },
+    DepositCredited {
+        key: String,
+        id: String,
+        credited_sats: u64,
+    },
     DelayedDeposit {
         key: String,
         transmission: u64,
@@ -167,6 +172,26 @@ impl<S: Storage> Store<S> {
                     })
                     .ok_or(REFUSED)?;
                 deposit["lightning"]["cancelled"] = Value::Bool(true);
+                prior
+            }
+            Record::DepositCredited {
+                key,
+                id,
+                credited_sats,
+            } => {
+                let mut prior = self.provisiond_attempts.get(key).cloned().ok_or(REFUSED)?;
+                let deposit = prior
+                    .accepted
+                    .as_mut()
+                    .filter(|deposit| {
+                        prior.intent.mutation == provisiond::Mutation::Deposit
+                            && deposit["id"] == *id
+                            && provisiond::number(&json!(credited_sats)).is_some()
+                            && provisiond::number(&deposit["credited_sats"])
+                                .is_some_and(|old| old < *credited_sats)
+                    })
+                    .ok_or(REFUSED)?;
+                deposit["credited_sats"] = json!(credited_sats);
                 prior
             }
             Record::DelayedDeposit {
@@ -982,17 +1007,31 @@ impl<S: Storage> Store<S> {
                     && deposit["requested_sats"] == value["requested_sats"]
                     && deposit["expires_at"] == value["expires_at"]
                     && deposit["lightning"]["invoice"] == value["lightning"]["invoice"])
-                    .then_some((key, deposit["lightning"]["cancelled"] == true))
+                    .then(|| {
+                        (
+                            key.clone(),
+                            deposit["lightning"]["cancelled"] == true,
+                            provisiond::number(&deposit["credited_sats"]).unwrap_or(0),
+                        )
+                    })
             });
-            if let Some((key, cancelled)) = recorded {
+            if let Some((key, cancelled, saved_credit)) = recorded {
+                let credit = provisiond::number(&value["credited_sats"]).unwrap_or(0);
+                if credit > saved_credit {
+                    self.commit_provisiond(Record::DepositCredited {
+                        key: key.clone(),
+                        id: id.clone(),
+                        credited_sats: credit,
+                    })
+                    .await?;
+                } else {
+                    value["credited_sats"] = json!(saved_credit);
+                }
                 if cancelled {
                     value["lightning"]["cancelled"] = Value::Bool(true);
                 } else if value["lightning"]["cancelled"] == true {
-                    self.commit_provisiond(Record::InvoiceCancelled {
-                        key: key.clone(),
-                        id,
-                    })
-                    .await?;
+                    self.commit_provisiond(Record::InvoiceCancelled { key, id })
+                        .await?;
                 }
                 value = journey::payment_view(value)["deposit"].take();
             } else if value.get("lightning").is_some() {
@@ -1027,15 +1066,10 @@ impl<S: Storage> Store<S> {
                 .get(self.latest_deposit(account)?)?;
             (attempt.intent.tenant == account.scope).then_some(attempt)
         });
-        let invoice = latest
-            .and_then(|attempt| attempt.accepted.as_ref())
-            .map(|deposit| {
-                let payment_request = (!closed).then(|| {
-                    journey::payment_view(deposit.clone())["deposit"]["lightning"]["invoice"].take()
-                });
-                json!({"id":deposit["id"],"expires_at":deposit["expires_at"],
-                "requested_sats":deposit["requested_sats"],"payment_request":payment_request})
-            });
+        let invoice = latest.and_then(|attempt| attempt.accepted.as_ref()).map(|deposit| {
+            json!({"id":deposit["id"],"expires_at":deposit["expires_at"],
+                "requested_sats":deposit["requested_sats"],"credited_sats":deposit["credited_sats"]})
+        });
         let mut view = self.provisiond_purchase_status(origin);
         if closed {
             view["phase"] = json!("closed");

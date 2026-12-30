@@ -1378,6 +1378,10 @@ fn provisiond_followup_credited_activation_reads_balance_and_requires_a_new_pres
     api.reply(200, credited.clone());
     balance(&mut api, 100);
     assert_eq!(activate(&mut store, &mut api, true)["available_sats"], 100);
+    let saved = reopen(&store);
+    let invoice = &saved.provisiond_status(ORIGIN)["last_invoice"];
+    assert_eq!(invoice["credited_sats"], 100);
+    assert!(invoice.get("payment_request").is_none());
 
     api.reply(200, credited.clone());
     api.reply(403, pending.clone());
@@ -1446,7 +1450,11 @@ fn provisiond_cancelled_invoice_stays_unpayable_after_reload() {
     api.reply(403, pending.clone());
     api.reply(200, deposit_amount(100));
     assert!(activate(&mut store, &mut api, false)["deposit"]["lightning"]["invoice"].is_string());
-    assert!(store.provisiond_status(ORIGIN)["last_invoice"]["payment_request"].is_string());
+    assert!(
+        store.provisiond_status(ORIGIN)["last_invoice"]
+            .get("payment_request")
+            .is_none()
+    );
 
     let mut read = deposit_amount(100);
     read["credited_sats"] = json!(0);
@@ -1457,7 +1465,7 @@ fn provisiond_cancelled_invoice_stays_unpayable_after_reload() {
     let mut store = reopen(&store);
     let invoice = &store.provisiond_status(ORIGIN)["last_invoice"];
     assert_eq!(invoice["id"], DEPOSIT);
-    assert!(invoice["payment_request"].is_null());
+    assert!(invoice.get("payment_request").is_none());
 
     read["lightning"]["cancelled"] = json!(false);
     api.reply(200, read);
