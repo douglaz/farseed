@@ -3714,6 +3714,47 @@ fn poc_unsent_ai_key_placement_does_not_pause() {
     }
 }
 
+#[test]
+fn poc_unsent_ai_key_placement_checks_contact_again() {
+    use crate::dispatch::{ContactMapping, Target};
+
+    let (runtime, task, session) = recorded_ai_key_placement("synthetic-placement-key");
+    let pending = task.pending.as_ref().unwrap();
+    let mut store = runtime.store.borrow_mut();
+    let live = store.poc_authority(&task.id, &session).unwrap();
+    let target = store
+        .session_exposure(&session)
+        .and_then(|s| {
+            s.bound_set
+                .iter()
+                .find(|bound| bound.machine == task.machine)
+        })
+        .map_or_else(
+            || Target::Entry(task.machine.clone()),
+            |bound| Target::AllocationIndex(bound.identity.index),
+        );
+    store.dispatch.contact_mapping(ContactMapping {
+        target,
+        vendor: "fixture-machine".into(),
+    });
+    assert!(store.check_bound_contact(&live, &task.machine).is_ok());
+    evidence(&mut store, &task, crate::jobs::Record::Missing);
+    store.dispatch.deletion("fixture-machine".into());
+
+    let saved = store.poc_target(&task.machine).unwrap().clone();
+    let launch = block_on(store.poc_resend(
+        &binding(&task, &session),
+        &live,
+        pending.call,
+        &pending.job,
+        saved.elevation,
+        &saved.pin,
+    ));
+    assert!(matches!(launch, Err(AppendRefusal::Storage(why))
+        if why == "The machine contact is no longer available."));
+    assert!(run::unsent_placement(&task.id, pending.call, &pending.job).is_some());
+}
+
 fn recorded_ai_key_placement(key: &str) -> (Fixture, Task, String) {
     use crate::poc::credit::{Mint, SecretText};
     use crate::store::ai_keys::{self, Record as KeyRecord};

@@ -2146,6 +2146,11 @@ impl<S: Storage> Store<S> {
             self.dispatch
                 .launch_attempt(&attempt, true)
                 .expect("validated resend reservation applies after commit");
+        } else {
+            // The channel is already open. Returning this placement reaches the first
+            // exec poll without yielding, so check its contact here under the writer.
+            self.check_bound_contact(session, &machine)
+                .map_err(storage)?;
         }
         Ok(Some(crate::harness::RecoveryLaunch { wrapper, stdin }))
     }
