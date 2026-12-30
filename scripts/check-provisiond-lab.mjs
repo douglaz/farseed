@@ -6,7 +6,7 @@ import {X509Certificate, createHash} from 'node:crypto';
 import {createServer, request} from 'node:http';
 import {createServer as createTlsServer} from 'node:https';
 import {createReadStream} from 'node:fs';
-import {mkdir, mkdtemp, open, readFile, stat} from 'node:fs/promises';
+import {mkdir, mkdtemp, open, readFile, stat, writeFile} from 'node:fs/promises';
 import {dirname, extname, isAbsolute, join, resolve, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -27,8 +27,10 @@ process.umask(0o077);
 const run = await mkdtemp(join(work, 'provisiond-lab-'));
 const checkout = join(run, 'source');
 const data = join(run, 'lab');
+const venueRate = join(run, 'venue-rate');
 const labEnv = {...process.env, TMPDIR:run, CARGO_TARGET_DIR:join(work, 'provisiond-lab-target'),
-  CARGO_PROFILE_DEV_DEBUG:'0', PYTHONDONTWRITEBYTECODE:'1', LEAN_ABORT_ON_PANIC:'1'};
+  CARGO_PROFILE_DEV_DEBUG:'0', PYTHONDONTWRITEBYTECODE:'1', LEAN_ABORT_ON_PANIC:'1',
+  LAB_VENUE_RATE:venueRate};
 const standIn = `http://${host}:${firstPort + 9}`;
 const customer = `http://${host}:${firstPort + 10}`;
 const operator = `http://${host}:${firstPort + 13}`;
@@ -70,13 +72,33 @@ async function startLab() {
     await output.close();
   }
   execFileSync('tar', ['-xf', archive, '-C', checkout], {env:labEnv});
-  // Use the provider's lab entry point with a short catalogue interval and an enabled grace.
+  await writeFile(venueRate, '1');
+  // Use the provider's lab entry point with short catalogue and pricing intervals and an enabled grace.
   const entry = `
+from decimal import Decimal
+import os
+from pathlib import Path
 import sys
 sys.path.insert(0, "tools/regtest")
-import hetzner, lab, service
+import exchange, hetzner, lab, service
 account = hetzner.account
 hetzner.account = lambda *args: account(*args, grace_seconds=150)
+rates = hetzner.Hetzner.rates
+def short_rate_window(self):
+    settings = rates(self)
+    settings['currencies']['USD']['window_seconds'] = 60
+    return settings
+hetzner.Hetzner.rates = short_rate_window
+rate = Path(os.environ['LAB_VENUE_RATE'])
+class AdjustableTrades(dict):
+    def __getitem__(self, venue):
+        price = super().__getitem__(venue)
+        return str(Decimal(price) * 2) if venue != 'dollar' and rate.read_text() == '2' else price
+class AdjustableExchange(exchange.Exchange):
+    def __init__(self, port):
+        super().__init__(port)
+        self.trades = AdjustableTrades(self.trades)
+exchange.Exchange = AdjustableExchange
 service.PARAMETERS.update(listing_refresh_seconds=7, listing_age_seconds=120, rederivation_seconds=3)
 sys.exit(lab.main())
 `;
@@ -148,26 +170,6 @@ function expireFractionalRunway(machine) {
     WHERE id=:'machine'::uuid AND state='running';
     COMMIT;
 `, {machine});
-}
-
-function changeRunwayRate(machine, multiplier) {
-  expect(/^[0-9a-f-]{36}$/.test(machine) && [1, 2].includes(multiplier), 'invalid lab rate adjustment');
-  // Change the price and make the provider's ordinary re-derivation due. The paid
-  // end and the balance commitment are left to the provider's own worker.
-  labSql(`BEGIN;
-    SELECT pg_advisory_xact_lock(1347572820,hashtext('USD'));
-    INSERT INTO provisiond.rate_observations(currency,acceptance_order,observed_at,accepted_at,
-      staleness_bound_seconds,rate_num,rate_den,source,haircut_bps,minor_scale,rounding_version,
-      window_rate_num,window_rate_den)
-    SELECT currency, (SELECT max(acceptance_order)+1 FROM provisiond.rate_observations WHERE currency='USD'),
-      clock_timestamp(),clock_timestamp(),staleness_bound_seconds,
-      rate_num*:'multiplier'::int,rate_den,'regtest-rate-only',haircut_bps,minor_scale,
-      rounding_version,window_rate_num*:'multiplier'::int,window_rate_den
-    FROM provisiond.rate_observations WHERE currency='USD' AND window_rate_num IS NOT NULL
-    ORDER BY acceptance_order LIMIT 1;
-    UPDATE provisiond.machines SET runway_derived_at=NULL WHERE id=:'machine'::uuid;
-    COMMIT;
-`, {machine, multiplier});
 }
 
 async function listen(server) {
@@ -524,7 +526,8 @@ try {
     'an arrived extension lost its unresolved state');
   await reopen();
   const arrivedRead = await extensionStatus();
-  expect(arrivedRead.phase === 'extension_open' && arrivedRead.observed?.runway_until !== arrivedRead.before?.runway_until,
+  expect(arrivedRead.phase === 'extension_open' &&
+    Date.parse(arrivedRead.observed?.runway_until) > Date.parse(arrivedRead.before?.runway_until),
     'a later paid end incorrectly settled an arrived extension');
   expect((await extend()).phase === 'extension_open' && extensionPosts() === beforeArrival + 1,
     'an unanswered extension was sent again');
@@ -538,16 +541,15 @@ try {
   const unknown = await extend();
   expect(unknown.phase === 'extension_open' && !routed.responses.has(extensionRoute),
     'the extension intended for the lost-send variant reached the provider');
-  changeRunwayRate(vendor_id, 2);
+  await writeFile(venueRate, '2');
   await waitFor(async () => {
     const view = await extensionStatus();
     expect(view.phase === 'extension_open' && view.extension_key === absent, 'rate change settled the extension');
-    return view.observed?.state === 'running' && view.observed?.runway_until &&
-      view.observed.runway_until !== unknown.before?.runway_until;
-  }, 'a rate-only change did not move the paid end');
+    return view.observed?.state === 'running' &&
+      Date.parse(view.observed.runway_until) > Date.parse(unknown.before?.runway_until) + 30_000;
+  }, 'a rate-only change did not move the paid end', 65);
   expect((await dispose(absent, 'as_if_not_done')).phase === 'extension_disposed',
     'the unsent extension could not be disposed as not done');
-  changeRunwayRate(vendor_id, 1);
   record('Lost send, rate-only runway change and explicit disposition as not done');
 
   current = 'paid runway and provider grace';
@@ -567,7 +569,6 @@ try {
   record('Paid time ended and the worker read the provider grace');
 
   current = 'revival from grace';
-  changeRunwayRate(vendor_id, 1);
   await approveExtension(120, await extensionCap());
   const acceptedRevival = await extend();
   expect(acceptedRevival.phase === 'extension_reviving' && acceptedRevival.answer?.accepted?.read?.state === 'stopped',
