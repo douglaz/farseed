@@ -183,7 +183,7 @@ fn verify_lean_source(module: &str) {
 
 fn main() {
     control_center_template();
-    let timing = "bundle/timing.toml";
+    let timing = "src/bundle/timing.toml";
     println!("cargo::rerun-if-changed={timing}");
     let timing: toml::Table = std::fs::read_to_string(timing)
         .expect("app timing settings")
