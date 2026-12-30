@@ -40,7 +40,10 @@ fn expire(store: &mut Store<MemoryStorage>) -> Zeroizing<String> {
 fn certificate_user_data_is_redacted_as_opaque_text() {
     let (_, mut store, _) = fresh();
     let data = block_on(store.prepare_host_certificate(MACHINE)).unwrap();
-    assert!(store.check_output_bytes(data.as_bytes()).is_err());
+    assert_eq!(
+        store.check_output_bytes(data.as_bytes()),
+        Err(crate::poc::wait::PROTECTED_UNAVAILABLE.into())
+    );
 }
 
 #[cfg(unix)]

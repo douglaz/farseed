@@ -2800,6 +2800,8 @@ never skips it. The tracer stops only the processes it started.
 
 ### Building and checking it locally
 
+Run the certificate reboot rehearsal outside the normal gate in a capped unit with `TMPDIR` inside the run directory using `python3 scripts/check-host-certificate-cloud.py --qemu /path/to/qemu-system-x86_64 verified-ubuntu-24.04.img verified-ubuntu-26.04.img` (requires KVM, dosfstools, mtools and OpenSSH).
+
 For the synthetic local purchase, delivery and reopen scenarios, see [Quickstart](QUICKSTART.md).
 
 On x86_64 Linux with Nix, clone over HTTPS with submodules and enter the web development shell:

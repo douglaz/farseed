@@ -7,7 +7,6 @@ scrub() {
         /var/lib/cloud/instance/user-data.txt \
         /var/lib/cloud/instance/user-data.txt.i \
         /var/lib/cloud/instance/cloud-config.txt \
-        /var/lib/cloud/instance/obj.pkl \
         /run/cloud-init/combined-cloud-config.json
 }
 trap scrub 0
@@ -24,7 +23,10 @@ test -s "$key"
 ssh-keygen -q -s "$authority" -I "$principal" -h -n "$principal" \
     -V "19700101000001Z:$valid_before" "$key.pub"
 
-mkdir -p /run/sshd /etc/ssh/sshd_config.d
+# Keep the instance cache so a missing datasource cannot trigger host-key generation again.
+# The cache may retain user-data. Acceptance or the deadline bounds the authority.
+mkdir -p /etc/cloud/cloud.cfg.d /run/sshd /etc/ssh/sshd_config.d
+printf 'manual_cache_clean: true\n' > /etc/cloud/cloud.cfg.d/99-farseed-instance.cfg
 config=/etc/ssh/sshd_config.d/90-farseed-host-certificate.conf
 printf 'HostCertificate %s-cert.pub\n' "$key" > "$config"
 /usr/sbin/sshd -t
