@@ -1105,4 +1105,73 @@ fn provisiond_lost_delete_stops_contact_only_after_exact_deletion_evidence() {
             .count(),
         1
     );
+    let old_index = store.dispatch.approved_entries["machine-a"]
+        .approved
+        .identity
+        .index;
+    approve(&mut store, &mut api, "machine-a");
+    let store = reopen(&store);
+    assert_ne!(
+        store.dispatch.approved_entries["machine-a"]
+            .approved
+            .identity
+            .index,
+        old_index
+    );
+    assert_eq!(
+        store
+            .dispatch
+            .check_contact(&crate::dispatch::Target::AllocationIndex(old_index)),
+        Err(crate::dispatch::RequestRefusal::Deleted)
+    );
+}
+
+#[test]
+fn provisiond_keeps_two_purchased_machines_at_one_origin_after_reload() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    let advance = |store: &mut Store<MemoryStorage>, api: &mut Script| {
+        block_on(store.provisiond_advance(api, &mut IntroductionStub, ORIGIN, false, false, 1000))
+            .unwrap()
+    };
+    let second = "00000000-0000-4000-8000-000000000008";
+    for (name, id) in [("machine-a", MACHINE), ("machine-b", second)] {
+        approve(&mut store, &mut api, name);
+        balance(&mut api, 800);
+        api.reply(200, json!({"offers":[offer()]}));
+        api.replies.push_back(None);
+        assert_eq!(advance(&mut store, &mut api)["unknown"], true);
+        let key = api.requests.last().unwrap().2.as_deref().unwrap();
+        let mut terminal = operation(key, "succeeded");
+        terminal["machine_id"] = json!(id);
+        terminal["result"]["machine_id"] = json!(id);
+        api.reply(
+            200,
+            json!({"operations":[terminal.clone()],"next_cursor":null}),
+        );
+        api.reply(200, terminal);
+        api.reply(
+            200,
+            json!({"id":id,"state":"running","public_ips":["192.0.2.8"],
+            "provider_account":"lab","region":"reg","committed_sats":700}),
+        );
+        assert_eq!(advance(&mut store, &mut api)["endpoint"]["machine"], name);
+    }
+    let mut store = reopen(&store);
+    assert_eq!(
+        store.provisiond_status(ORIGIN)["machines"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
+    api.reply(
+        200,
+        json!({"id":MACHINE,"state":"stopped","provider_account":"lab","region":"reg"}),
+    );
+    balance(&mut api, 500);
+    let status =
+        block_on(store.provisiond_machine_status(&mut api, ORIGIN, "machine-a", 2000)).unwrap();
+    assert_eq!(status["machine"]["id"], MACHINE);
+    assert_eq!(status["phase"], "stopped");
 }

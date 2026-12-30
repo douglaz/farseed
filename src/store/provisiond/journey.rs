@@ -73,7 +73,7 @@ pub(crate) enum Journey {
         machine: String,
         operation: Option<Value>,
         machine_view: Value,
-        endpoint: Box<TargetRecord>,
+        endpoint: Option<Box<TargetRecord>>,
     },
 }
 
@@ -252,6 +252,27 @@ impl<S: Storage> Store<S> {
             .ok_or_else(|| "Approve a provisiond purchase first.".into())
     }
 
+    fn purchase_for_entry(&self, origin: &str, entry: &str) -> Result<&Purchase, String> {
+        self.provisiond_purchases
+            .get(origin)
+            .filter(|p| p.plan.approval.machine == entry)
+            .or_else(|| {
+                self.provisiond_owned
+                    .values()
+                    .filter(|p| p.plan.origin == origin && p.plan.approval.machine == entry)
+                    .max_by_key(|p| p.approved_at)
+            })
+            .ok_or_else(|| REFUSED.into())
+    }
+
+    fn purchase_for_id(&self, origin: &str, machine: &str) -> Result<&Purchase, String> {
+        self.provisiond_purchases
+            .get(origin)
+            .filter(|p| p.vendor_machine.as_deref() == Some(machine))
+            .or_else(|| self.provisiond_owned.get(&(origin.into(), machine.into())))
+            .ok_or_else(|| REFUSED.into())
+    }
+
     fn apply_plan(&self, plan: &Plan) -> Result<(Dispatch, Metadata), String> {
         let mut dispatch = self.measured_dispatch_copy();
         let mut allocation = self.allocation().clone();
@@ -263,7 +284,9 @@ impl<S: Storage> Store<S> {
         {
             return Err(REFUSED.into());
         }
-        if let Ok(prior) = self.purchase_for(&plan.origin) {
+        if let Ok(prior) = self.purchase_for(&plan.origin)
+            && prior.vendor_machine.is_none()
+        {
             let replaceable = self
                 .provisiond_attempts
                 .get(&prior.plan.create_key)
@@ -280,7 +303,15 @@ impl<S: Storage> Store<S> {
             if prior.endpoint.is_some() || !replaceable {
                 return Err(REFUSED.into());
             }
-            self.release_purchase_entry(&mut dispatch, &prior.plan)?;
+            self.release_purchase_entry(&mut dispatch, &prior.plan, false)?;
+        }
+        if let Ok(prior) = self.purchase_for_entry(&plan.origin, &plan.approval.machine)
+            && prior.gone.is_some()
+            && dispatch
+                .approved_entries
+                .contains_key(&plan.approval.machine)
+        {
+            self.release_purchase_entry(&mut dispatch, &prior.plan, true)?;
         }
         if !(match plan.profile.as_str() {
             "v1" => crate::poc::targets::valid_relay(&plan.approval.relay),
@@ -302,9 +333,19 @@ impl<S: Storage> Store<S> {
         Ok((dispatch, allocation))
     }
 
-    fn release_purchase_entry(&self, dispatch: &mut Dispatch, plan: &Plan) -> Result<(), String> {
+    fn release_purchase_entry(
+        &self,
+        dispatch: &mut Dispatch,
+        plan: &Plan,
+        gone: bool,
+    ) -> Result<(), String> {
         let old = &plan.approval.machine;
-        if self.poc_targets.contains_key(old)
+        if (!gone && self.poc_targets.contains_key(old))
+            || (gone
+                && self
+                    .sessions
+                    .iter()
+                    .any(|s| !s.ended.get() && s.bound_set.contains(old)))
             || dispatch
                 .approved_entries
                 .get(old)
@@ -314,6 +355,9 @@ impl<S: Storage> Store<S> {
         }
         dispatch.approved_entries.remove(old);
         dispatch.poc_approvals.remove(old);
+        if gone {
+            dispatch.retire_provisiond_entry(old);
+        }
         dispatch.associations.retain(|association| {
             association.target != crate::dispatch::Target::AllocationIndex(plan.identity.index)
         });
@@ -323,12 +367,30 @@ impl<S: Storage> Store<S> {
     pub(super) fn provisiond_has_machine(&self, account: &BalanceAccount) -> bool {
         self.provisiond_purchases
             .get(&account.origin)
-            .is_some_and(|purchase| {
-                purchase.plan.account == account.scope
-                    && (purchase.endpoint.is_some()
+            .into_iter()
+            .chain(self.provisiond_owned.values())
+            .any(|purchase| {
+                purchase.plan.origin == account.origin
+                    && purchase.plan.account == account.scope
+                    && (purchase.vendor_machine.is_some()
                         || purchase.late_operation.is_some()
                         || purchase.late_machine.is_some())
             })
+    }
+
+    fn owned_machines(&self, account: &BalanceAccount) -> Vec<Value> {
+        self.provisiond_purchases
+            .get(&account.origin)
+            .into_iter()
+            .chain(self.provisiond_owned.values())
+            .filter_map(|p| {
+                let id = p.vendor_machine.as_ref()?;
+                (p.plan.origin == account.origin
+                    && p.plan.account == account.scope
+                    && p.gone.is_none())
+                .then(|| json!({"machine":p.plan.approval.machine,"vendor_id":id}))
+            })
+            .collect()
     }
 
     pub(super) fn provisiond_purchase_status(&self, origin: &str) -> Value {
@@ -336,10 +398,10 @@ impl<S: Storage> Store<S> {
             return json!({"phase":"no_account"});
         };
         let Ok(p) = self.purchase_for(origin) else {
-            return json!({"phase":"enrolled"});
+            return json!({"phase":"enrolled","machines":self.owned_machines(account)});
         };
         if p.plan.account != account.scope {
-            return json!({"phase":"enrolled"});
+            return json!({"phase":"enrolled","machines":self.owned_machines(account)});
         }
         let key = &p.plan.create_key;
         let attempt = self.provisiond_attempts.get(key);
@@ -373,7 +435,7 @@ impl<S: Storage> Store<S> {
         };
         let approval =
             (!p.disposed && p.endpoint.is_none() && p.failed.is_none()).then_some(&p.plan.approval);
-        json!({"phase":phase,"approval":approval,
+        json!({"phase":phase,"approval":approval,"machines":self.owned_machines(account),
             "open_lost_order":open.then(|| json!({"key":key,"observed_at_ms":p.absent_at_ms}))})
     }
 
@@ -469,7 +531,10 @@ impl<S: Storage> Store<S> {
                 p
             }
             Journey::DeleteIntent(deletion) => {
-                let mut p = self.purchase_for(&deletion.origin)?.clone();
+                let crate::dispatch::Resource::Entry(entry) = &deletion.intent.resource else {
+                    return Err(REFUSED.into());
+                };
+                let mut p = self.purchase_for_entry(&deletion.origin, entry)?.clone();
                 self.check_delete_intent(number, &p, deletion)?;
                 p.deleting = Some((deletion.key.clone(), number));
                 p
@@ -480,7 +545,8 @@ impl<S: Storage> Store<S> {
                 operation,
                 observed_at_ms,
             } => {
-                let mut p = self.purchase_for(origin)?.clone();
+                let id = provisiond::id(&machine["id"]).ok_or(REFUSED)?;
+                let mut p = self.purchase_for_id(origin, id)?.clone();
                 if p.gone.is_some() || !p.same_machine(machine) || machine["state"] != "deleted" {
                     return Err(REFUSED.into());
                 }
@@ -503,6 +569,7 @@ impl<S: Storage> Store<S> {
                 {
                     return Err(REFUSED.into());
                 }
+                p.vendor_machine = provisiond::id(&operation["machine_id"]).map(str::to_owned);
                 p.failed = Some(operation.clone());
                 p
             }
@@ -517,13 +584,11 @@ impl<S: Storage> Store<S> {
                 let accepted = self.accepted_create(&p.plan);
                 if p.failed.is_some()
                     || p.endpoint.is_some()
+                    || p.gone.is_some()
+                    || p.vendor_machine.as_ref().is_some_and(|id| id != machine)
                     || !provisiond::safe_id(machine)
                     || machine_view["id"] != *machine
-                    || machine_view["state"] != "running"
                     || !machine_in_plan(&p.plan, machine_view)
-                    || !machine_view["public_ips"]
-                        .as_array()
-                        .is_some_and(|ips| ips.contains(&json!(endpoint.host)))
                     || self
                         .provisiond_attempts
                         .get(&p.plan.create_key)
@@ -550,18 +615,24 @@ impl<S: Storage> Store<S> {
                                     }
                                 }
                         })
-                    || !endpoint.pin.is_empty()
-                    || endpoint.machine != p.plan.approval.machine
-                    || endpoint.relay != p.plan.approval.relay
-                    || endpoint.profile != p.plan.profile
-                    || endpoint.user != p.plan.approval.user
-                    || endpoint.port != 22
-                    || endpoint.elevation != crate::jobs::Elevation::SudoNoninteractive
-                    || endpoint.host.parse::<std::net::IpAddr>().is_err()
+                    || endpoint.as_ref().is_some_and(|endpoint| {
+                        machine_view["state"] != "running"
+                            || !machine_view["public_ips"]
+                                .as_array()
+                                .is_some_and(|ips| ips.contains(&json!(endpoint.host)))
+                            || !endpoint.pin.is_empty()
+                            || endpoint.machine != p.plan.approval.machine
+                            || endpoint.relay != p.plan.approval.relay
+                            || endpoint.profile != p.plan.profile
+                            || endpoint.user != p.plan.approval.user
+                            || endpoint.port != 22
+                            || endpoint.elevation != crate::jobs::Elevation::SudoNoninteractive
+                            || endpoint.host.parse::<std::net::IpAddr>().is_err()
+                    })
                 {
                     return Err(REFUSED.into());
                 }
-                p.endpoint = Some(endpoint.as_ref().clone());
+                p.endpoint = endpoint.as_deref().cloned();
                 p.vendor_machine = Some(machine.clone());
                 p
             }
@@ -580,13 +651,27 @@ impl<S: Storage> Store<S> {
                 dispatch
                     .poc_approvals
                     .insert(plan.approval.machine.clone(), number);
+                if self
+                    .purchase_for_entry(&plan.origin, &plan.approval.machine)
+                    .is_ok_and(|p| p.gone.is_some())
+                {
+                    self.poc_targets.remove(&plan.approval.machine);
+                }
+                if let Some(prior) = self.provisiond_purchases.remove(&plan.origin)
+                    && let Some(id) = &prior.vendor_machine
+                {
+                    self.provisiond_owned
+                        .insert((plan.origin.clone(), id.clone()), prior);
+                }
                 self.dispatch = dispatch;
                 self.allocation = Some(allocation);
             }
             Journey::EarlierOrder { origin, .. } => {
                 self.dispatch = self.restore_purchase_entry(origin, &next)?;
             }
-            Journey::Endpoint { .. } => self.provisiond_contact_mapping(&next)?,
+            Journey::Endpoint { .. } | Journey::Failed { .. } if next.vendor_machine.is_some() => {
+                self.provisiond_contact_mapping(&next)?;
+            }
             Journey::DeleteIntent(deletion) => {
                 self.dispatch
                     .operation_intent(number, deletion.intent.clone())?;
@@ -596,8 +681,18 @@ impl<S: Storage> Store<S> {
             }
             _ => {}
         }
-        self.provisiond_purchases
-            .insert(next.plan.origin.clone(), next);
+        if matches!(change, Journey::Gone { .. } | Journey::DeleteIntent(_))
+            && self
+                .purchase_for(&next.plan.origin)
+                .is_ok_and(|current| current.approved_at != next.approved_at)
+        {
+            let id = next.vendor_machine.as_ref().ok_or(REFUSED)?;
+            self.provisiond_owned
+                .insert((next.plan.origin.clone(), id.clone()), next);
+        } else {
+            self.provisiond_purchases
+                .insert(next.plan.origin.clone(), next);
+        }
         Ok(())
     }
 
@@ -611,7 +706,9 @@ impl<S: Storage> Store<S> {
             Journey::EarlierOrder { origin, .. } => {
                 self.restore_purchase_entry(origin, &next)?;
             }
-            Journey::Endpoint { .. } => self.check_provisiond_contact_mapping(&next)?,
+            Journey::Endpoint { .. } | Journey::Failed { .. } if next.vendor_machine.is_some() => {
+                self.check_provisiond_contact_mapping(&next)?;
+            }
             _ => {}
         }
         let event = Event::ProvisiondPurchase(change);
@@ -624,7 +721,7 @@ impl<S: Storage> Store<S> {
 
     fn restore_purchase_entry(&self, origin: &str, next: &Purchase) -> Result<Dispatch, String> {
         let mut dispatch = self.measured_dispatch_copy();
-        self.release_purchase_entry(&mut dispatch, &self.purchase_for(origin)?.plan)?;
+        self.release_purchase_entry(&mut dispatch, &self.purchase_for(origin)?.plan, false)?;
         dispatch.apply_restored_machine(next.plan.entry()?, None)?;
         dispatch
             .poc_approvals
@@ -635,6 +732,7 @@ impl<S: Storage> Store<S> {
     fn open_lost_order(&self, origin: &str, key: &str) -> Result<Purchase, String> {
         let p = self.purchase_for(origin)?;
         if p.plan.create_key != key
+            || p.vendor_machine.is_some()
             || p.disposed
             || p.endpoint.is_some()
             || p.late_operation.is_some()
@@ -948,45 +1046,66 @@ impl<S: Storage> Store<S> {
         if !machine_in_plan(plan, &machine) {
             return Err(REFUSED.into());
         }
-        let Some(host) = machine["public_ips"]
+        let endpoint = machine["public_ips"]
             .as_array()
-            .and_then(|a| {
-                a.iter()
+            .and_then(|ips| {
+                ips.iter()
                     .filter_map(Value::as_str)
-                    .find(|a| a.parse::<std::net::Ipv4Addr>().is_ok())
+                    .find(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok())
             })
             .filter(|_| machine["state"] == "running")
-        else {
-            return Ok(json!({"phase":"machine","machine":machine}));
-        };
-        let endpoint = TargetRecord {
-            machine: plan.approval.machine.clone(),
-            relay: plan.approval.relay.clone(),
-            profile: plan.profile.clone(),
-            host: host.into(),
-            port: 22,
-            user: plan.approval.user.clone(),
-            elevation: crate::jobs::Elevation::SudoNoninteractive,
-            pin: String::new(),
-        };
-        self.commit_journey(Journey::Endpoint {
-            origin: origin.clone(),
-            machine: provisiond::id(&machine["id"]).ok_or(REFUSED)?.into(),
-            operation,
-            machine_view: machine,
-            endpoint: Box::new(endpoint.clone()),
+            .map(|host| TargetRecord {
+                machine: plan.approval.machine.clone(),
+                relay: plan.approval.relay.clone(),
+                profile: plan.profile.clone(),
+                host: host.into(),
+                port: 22,
+                user: plan.approval.user.clone(),
+                elevation: crate::jobs::Elevation::SudoNoninteractive,
+                pin: String::new(),
+            });
+        let id = provisiond::id(&machine["id"]).ok_or(REFUSED)?;
+        if endpoint.is_some() || self.purchase_for(origin)?.vendor_machine.as_deref() != Some(id) {
+            self.commit_journey(Journey::Endpoint {
+                origin: origin.clone(),
+                machine: id.into(),
+                operation,
+                machine_view: machine.clone(),
+                endpoint: endpoint.clone().map(Box::new),
+            })
+            .await?;
+        }
+        if machine["state"] == "deleted" {
+            let at = observed_now(now_ms);
+            self.commit_journey(Journey::Gone {
+                origin: origin.clone(),
+                machine: machine.clone(),
+                operation: None,
+                observed_at_ms: at,
+            })
+            .await?;
+            return Ok(gone_view(&machine, at));
+        }
+        Ok(match endpoint {
+            Some(endpoint) => json!({"phase":"first_contact","endpoint":endpoint}),
+            None => json!({"phase":"machine","machine":machine}),
         })
-        .await?;
-        Ok(json!({"phase":"first_contact","endpoint":endpoint}))
     }
 
     pub(super) fn provisiond_delete_call(&self, origin: &str, key: &str) -> Option<u64> {
-        let (current, call) = self.purchase_for(origin).ok()?.deleting.as_ref()?;
-        (current == key).then_some(*call)
+        self.provisiond_purchases
+            .get(origin)
+            .into_iter()
+            .chain(self.provisiond_owned.values())
+            .filter(|p| p.plan.origin == origin)
+            .find_map(|p| {
+                let (current, call) = p.deleting.as_ref()?;
+                (current == key).then_some(*call)
+            })
     }
 
     pub(super) fn provisiond_saved_gone(&self, origin: &str, id: &str) -> Option<Value> {
-        let purchase = self.purchase_for(origin).ok()?;
+        let purchase = self.purchase_for_id(origin, id).ok()?;
         let (machine, at) = purchase.gone.as_ref()?;
         (purchase.vendor_machine.as_deref() == Some(id)).then(|| gone_view(machine, *at))
     }
@@ -1041,7 +1160,10 @@ impl<S: Storage> Store<S> {
         if p.disposed {
             return Ok(json!({"phase":"order_disposed","outcome":"unknown"}));
         }
-        if self.accepted_create(plan).is_some() || p.late_machine.is_some() {
+        if self.accepted_create(plan).is_some()
+            || p.vendor_machine.is_some()
+            || p.late_machine.is_some()
+        {
             return self
                 .machine_for_create(api, plan, p.late_machine, now_ms)
                 .await;

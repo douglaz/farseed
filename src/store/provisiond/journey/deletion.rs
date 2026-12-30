@@ -58,6 +58,13 @@ impl<S: Storage> Store<S> {
         &self,
         purchase: &Purchase,
     ) -> Result<(), String> {
+        if let Some(id) = &purchase.vendor_machine
+            && self
+                .purchase_for_id(&purchase.plan.origin, id)
+                .is_ok_and(|existing| existing.approved_at != purchase.approved_at)
+        {
+            return Err(REFUSED.into());
+        }
         for mapping in purchase.contact_mappings().ok_or(REFUSED)? {
             self.dispatch.check_contact_mapping(&mapping)?;
         }
@@ -65,6 +72,7 @@ impl<S: Storage> Store<S> {
     }
 
     pub(super) fn provisiond_contact_mapping(&mut self, purchase: &Purchase) -> Result<(), String> {
+        self.check_provisiond_contact_mapping(purchase)?;
         for mapping in purchase.contact_mappings().ok_or(REFUSED)? {
             if !self.dispatch.check_contact_mapping(&mapping)? {
                 self.dispatch.contact_mapping(mapping);
@@ -217,7 +225,7 @@ impl<S: Storage> Store<S> {
         now_ms: u64,
     ) -> Result<Value, String> {
         self.procurement_ready()?;
-        let p = self.purchase_for(origin)?.clone();
+        let p = self.purchase_for_entry(origin, &approval.machine)?.clone();
         let account = self.spending_account(origin)?;
         if p.plan.approval.machine != approval.machine
             || p.plan.account != account.scope
@@ -349,7 +357,7 @@ impl<S: Storage> Store<S> {
         entry: &str,
         now_ms: u64,
     ) -> Result<Value, String> {
-        let purchase = self.purchase_for(origin)?.clone();
+        let purchase = self.purchase_for_entry(origin, entry)?.clone();
         let account = self.spending_account(origin)?;
         if purchase.plan.approval.machine != entry || purchase.plan.account != account.scope {
             return Err(REFUSED.into());
@@ -408,7 +416,7 @@ impl<S: Storage> Store<S> {
             .provisiond_read_at(api, origin, Read::Balance, now_ms)
             .await?;
         let phase = match machine["state"].as_str() {
-            Some("deleted") if self.purchase_for(origin)?.gone.is_some() => "gone",
+            Some("deleted") if self.purchase_for_entry(origin, entry)?.gone.is_some() => "gone",
             _ if deletion["phase"] == "deletion_accepted" => "deletion_accepted",
             Some("cancellation_scheduled") => "deletion_accepted",
             Some(state @ ("running" | "stopped" | "creating" | "failed")) => state,

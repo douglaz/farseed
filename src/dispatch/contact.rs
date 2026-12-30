@@ -56,6 +56,15 @@ impl Dispatch {
         self.contact_mappings.push(mapping);
     }
 
+    /// Keep old call records and the allocation's exact contact fence when its display name is reused.
+    pub(crate) fn retire_provisiond_entry(&mut self, entry: &str) {
+        self.contact_mappings
+            .retain(|mapping| !matches!(&mapping.target, Target::Entry(name) if name == entry));
+        self.unresolved_calls.remove(&Resource::Entry(entry.into()));
+        self.standing.remove(entry);
+        self.current_installations.remove(entry);
+    }
+
     pub(crate) fn check_deletion(&self, vendor: &str) -> Result<bool, String> {
         if vendor.is_empty() {
             return Err("a deletion names a vendor machine".into());
