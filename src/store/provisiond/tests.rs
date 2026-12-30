@@ -277,10 +277,18 @@ fn provisiond_purchase_replaces_a_lost_deposit_after_reload_and_keeps_its_late_a
     account(&mut store);
     let mut api = Script::default();
     approve(&mut store, &mut api, "machine-a");
+    let clock = std::cell::Cell::new(1000);
     let advance = |store: &mut Store<MemoryStorage>, api: &mut Script, another| {
         api.inspect = Some(store.storage.clone());
-        block_on(store.provisiond_advance(api, &mut IntroductionStub, ORIGIN, false, another, 1000))
-            .unwrap()
+        block_on(store.provisiond_advance(
+            api,
+            &mut IntroductionStub,
+            ORIGIN,
+            false,
+            another,
+            clock.get(),
+        ))
+        .unwrap()
     };
     balance(&mut api, 0);
     api.replies.push_back(None);
@@ -351,6 +359,7 @@ fn provisiond_purchase_replaces_a_lost_deposit_after_reload_and_keeps_its_late_a
     assert!(store.provisiond_attempts.contains_key(key));
     api.reply(200, json!({"operations":[],"next_cursor":null}));
     api.reply(200, json!({"machines":[],"next_cursor":null}));
+    clock.set(121_000);
     assert_eq!(
         advance(&mut store, &mut api, false)["phase"],
         "order_not_found"
@@ -1054,7 +1063,14 @@ fn provisiond_late_disposed_order_prevents_a_second_create() {
 
     api.reply(200, json!({"operations":[],"next_cursor":null}));
     api.reply(200, json!({"machines":[],"next_cursor":null}));
-    assert_eq!(advance(&mut store, &mut api, 1200)["observed_at_ms"], 1200);
+    assert_eq!(advance(&mut store, &mut api, 120_999)["unknown"], true);
+    assert!(block_on(store.provisiond_dispose_order(ORIGIN, &original)).is_err());
+    api.reply(200, json!({"operations":[],"next_cursor":null}));
+    api.reply(200, json!({"machines":[],"next_cursor":null}));
+    assert_eq!(
+        advance(&mut store, &mut api, 121_000)["observed_at_ms"],
+        121_000
+    );
     let mut store = reopen(&store);
     assert_eq!(store.provisiond_status(ORIGIN)["phase"], "order_not_found");
     block_on(store.provisiond_dispose_order(ORIGIN, &original)).unwrap();
@@ -1068,7 +1084,7 @@ fn provisiond_late_disposed_order_prevents_a_second_create() {
         json!({"operations":[operation(&original, "running")],"next_cursor":null}),
     );
     api.reply(200, operation(&original, "running"));
-    assert_eq!(advance(&mut store, &mut api, 1300)["phase"], "operation");
+    assert_eq!(advance(&mut store, &mut api, 121_001)["phase"], "operation");
     assert_eq!(
         api.requests
             .iter()

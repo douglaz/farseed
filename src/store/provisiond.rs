@@ -81,6 +81,11 @@ pub struct ProvisiondRefusal {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Record {
     Sent(ProvisiondIntent),
+    CreateUnanswered {
+        key: String,
+        transmission: u64,
+        observed_at_ms: u64,
+    },
     BalanceObserved(BalanceObserved),
     Accepted {
         key: String,
@@ -112,6 +117,7 @@ pub(super) struct Attempt {
     intent: ProvisiondIntent,
     transmission: u64,
     retry_at_ms: Option<u64>,
+    unanswered_at_ms: Option<u64>,
     earlier_unanswered: bool,
     refusal: Option<ProvisiondRefusal>,
     accepted: Option<Value>,
@@ -136,10 +142,30 @@ impl<S: Storage> Store<S> {
                         .checked_add(1)
                         .ok_or(REFUSED)?,
                     retry_at_ms: None,
+                    unanswered_at_ms: None,
                     earlier_unanswered: prior
                         .is_some_and(|prior| prior.earlier_unanswered || prior.refusal.is_none()),
                     refusal: None,
                     accepted: None,
+                }
+            }
+            Record::CreateUnanswered {
+                key,
+                transmission,
+                observed_at_ms,
+            } => {
+                let prior = self.provisiond_attempts.get(key).ok_or(REFUSED)?;
+                if prior.intent.mutation != provisiond::Mutation::Create
+                    || prior.transmission != *transmission
+                    || prior.accepted.is_some()
+                    || prior.refusal.is_some()
+                    || prior.unanswered_at_ms.is_some()
+                {
+                    return Err(REFUSED.into());
+                }
+                Attempt {
+                    unanswered_at_ms: Some(*observed_at_ms),
+                    ..prior.clone()
                 }
             }
             Record::Accepted { key, evidence } => {
@@ -154,6 +180,7 @@ impl<S: Storage> Store<S> {
                     intent: prior.intent.clone(),
                     transmission: prior.transmission,
                     retry_at_ms: None,
+                    unanswered_at_ms: None,
                     earlier_unanswered: false,
                     refusal: None,
                     accepted: Some(evidence.clone()),
@@ -232,6 +259,7 @@ impl<S: Storage> Store<S> {
                     intent: prior.intent.clone(),
                     transmission: prior.transmission,
                     retry_at_ms: None,
+                    unanswered_at_ms: None,
                     earlier_unanswered: prior.earlier_unanswered,
                     refusal: Some(*receipt),
                     accepted: None,
@@ -1316,6 +1344,8 @@ impl<S: Storage> Store<S> {
             )
             .await
         else {
+            self.record_unanswered_create(&intent, transmission, observed_now(now_ms))
+                .await?;
             return Ok(json!({"unknown":true}));
         };
         let now_ms = reply.received_at_ms.max(now_ms);
@@ -1364,8 +1394,31 @@ impl<S: Storage> Store<S> {
             .await?;
             return Ok(json!({"accepted":accepted}));
         }
-        self.provisiond_refusal_view(&intent, transmission, reply, now_ms)
-            .await
+        let view = self
+            .provisiond_refusal_view(&intent, transmission, reply, now_ms)
+            .await?;
+        if view["unknown"] == true {
+            self.record_unanswered_create(&intent, transmission, now_ms)
+                .await?;
+        }
+        Ok(view)
+    }
+
+    async fn record_unanswered_create(
+        &mut self,
+        intent: &ProvisiondIntent,
+        transmission: u64,
+        observed_at_ms: u64,
+    ) -> Result<(), String> {
+        if intent.mutation == provisiond::Mutation::Create {
+            self.commit_provisiond(Record::CreateUnanswered {
+                key: intent.key.clone(),
+                transmission,
+                observed_at_ms,
+            })
+            .await?;
+        }
+        Ok(())
     }
 
     async fn provisiond_refusal_view(

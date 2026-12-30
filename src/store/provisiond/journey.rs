@@ -52,6 +52,8 @@ pub(crate) enum Journey {
         origin: String,
         key: String,
         absent_at_ms: Option<u64>,
+        #[serde(default)]
+        checked_at_ms: Option<u64>,
     },
     OrderDisposition {
         origin: String,
@@ -117,6 +119,8 @@ pub(in crate::store) struct Purchase {
     gone: Option<(Value, u64)>,
     approved_at: u64,
     absent_at_ms: Option<u64>,
+    first_complete_at_ms: Option<u64>,
+    verified_absence: bool,
     offer_pause: Option<(OfferPause, u64)>,
     disposed: bool,
     earlier: Vec<PreviousOrder>,
@@ -461,7 +465,7 @@ impl<S: Storage> Store<S> {
             "operation"
         } else if p.disposed {
             "order_disposed"
-        } else if open && p.absent_at_ms.is_some() {
+        } else if open && p.verified_absence {
             "order_not_found"
         } else if open {
             "unknown"
@@ -477,7 +481,7 @@ impl<S: Storage> Store<S> {
         let approval =
             (!p.disposed && p.endpoint.is_none() && p.failed.is_none()).then_some(&p.plan.approval);
         json!({"phase":phase,"approval":approval,"machines":self.owned_machines(account),
-            "open_lost_order":open.then(|| json!({"key":key,"observed_at_ms":p.absent_at_ms}))})
+            "open_lost_order":open.then(|| json!({"key":key,"observed_at_ms":p.absent_at_ms.filter(|_| p.verified_absence)}))})
     }
 
     pub(crate) async fn provisiond_dispose_order(
@@ -485,6 +489,9 @@ impl<S: Storage> Store<S> {
         origin: &str,
         key: &str,
     ) -> Result<Value, String> {
+        if !self.open_lost_order(origin, key)?.verified_absence {
+            return Err(REFUSED.into());
+        }
         self.commit_journey(Journey::OrderDisposition {
             origin: origin.into(),
             key: key.into(),
@@ -517,6 +524,8 @@ impl<S: Storage> Store<S> {
                     gone: None,
                     approved_at: number,
                     absent_at_ms: None,
+                    first_complete_at_ms: None,
+                    verified_absence: false,
                     offer_pause: None,
                     disposed: false,
                     earlier,
@@ -541,8 +550,17 @@ impl<S: Storage> Store<S> {
                 origin,
                 key,
                 absent_at_ms,
+                checked_at_ms,
             } => {
                 let mut p = self.open_lost_order(origin, key)?;
+                if let Some(at) = checked_at_ms
+                    && *absent_at_ms != self.order_absence(&p, *at)
+                {
+                    return Err(REFUSED.into());
+                }
+                p.first_complete_at_ms =
+                    p.first_complete_at_ms.or(p.absent_at_ms).or(*checked_at_ms);
+                p.verified_absence = checked_at_ms.is_some() && absent_at_ms.is_some();
                 p.absent_at_ms = *absent_at_ms;
                 p
             }
@@ -586,6 +604,8 @@ impl<S: Storage> Store<S> {
                 p.plan = old.plan;
                 p.approved_at = old.approved_at;
                 p.absent_at_ms = None;
+                p.first_complete_at_ms = None;
+                p.verified_absence = false;
                 p.offer_pause = None;
                 p.late_operation = operation.clone();
                 p.late_machine = machine.clone();
@@ -1051,12 +1071,25 @@ impl<S: Storage> Store<S> {
         Ok(Some(machine))
     }
 
+    fn order_absence(&self, purchase: &Purchase, checked_at_ms: u64) -> Option<u64> {
+        // Older records and interrupted sends have no post-send time. A prior
+        // complete read is a conservative lower bound for when the send ended.
+        let since = self
+            .provisiond_attempts
+            .get(&purchase.plan.create_key)?
+            .unanswered_at_ms
+            .or(purchase.first_complete_at_ms)
+            .or(purchase.absent_at_ms)?;
+        (checked_at_ms.saturating_sub(since) >= 120_000).then_some(checked_at_ms)
+    }
+
     async fn reconcile_provisiond_create(
         &mut self,
         api: &mut impl Transport,
         plan: &Plan,
         now_ms: u64,
     ) -> Result<Value, String> {
+        let scan_started_at_ms = observed_now(now_ms);
         let operation = self.create_operation(api, plan).await;
         let machine = match operation {
             Ok(Some(operation)) => {
@@ -1075,11 +1108,14 @@ impl<S: Storage> Store<S> {
                 .machine_for_create(api, plan, Some(machine), now_ms)
                 .await;
         }
-        let absent_at_ms = machine.is_ok().then_some(now_ms);
+        let checked_at_ms = machine.is_ok().then_some(scan_started_at_ms);
+        let purchase = self.open_lost_order(&plan.origin, &plan.create_key)?;
+        let absent_at_ms = checked_at_ms.and_then(|at| self.order_absence(&purchase, at));
         self.commit_journey(Journey::OrderSearch {
             origin: plan.origin.clone(),
             key: plan.create_key.clone(),
             absent_at_ms,
+            checked_at_ms,
         })
         .await?;
         Ok(absent_at_ms.map_or_else(
