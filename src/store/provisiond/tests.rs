@@ -1976,6 +1976,50 @@ fn provisiond_extension_settles_only_guaranteed_refusals() {
 }
 
 #[test]
+fn provisiond_rate_limited_extension_retries_only_on_a_new_press() {
+    let (mut store, mut api, _) = review_pending_handover();
+    let first = approve_extension(&mut store, &mut api);
+    let runway = runway_view("2027-01-01T00:00:00Z");
+    let advance = |store: &mut Store<MemoryStorage>, api: &mut Script, at| {
+        block_on(store.provisiond_advance_extension(api, ORIGIN, "machine-a", false, at)).unwrap()
+    };
+    api.reply(200, runway.clone());
+    balance(&mut api, 100);
+    api.reply(
+        429,
+        json!({"error":{"kind":"rate_limited","message":"pacing","retryable":true,
+        "details":{"retry_after_ms":1000}}}),
+    );
+    api.replies
+        .back_mut()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .received_at_ms = 1500;
+    let limited = advance(&mut store, &mut api, 1001);
+    assert_eq!(limited["phase"], "extension_refused");
+    assert_eq!(limited["retry_at_ms"], 2500);
+    let mut store = reopen(&store);
+    let before = api.requests.len();
+    assert_eq!(advance(&mut store, &mut api, 2499)["retry_at_ms"], 2500);
+    assert_eq!(api.requests.len(), before);
+    api.reply(200, runway.clone());
+    balance(&mut api, 100);
+    api.reply(200, runway);
+    let accepted = advance(&mut store, &mut api, 2500);
+    assert_eq!(accepted["phase"], "extension_accepted");
+    assert_eq!(accepted["approval"], limited["approval"]);
+    assert_ne!(accepted["extension_key"], first);
+    assert_eq!(
+        api.requests[before..]
+            .iter()
+            .filter(|r| r.0.ends_with("/extend-runway"))
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn provisiond_extension_respects_cloud_holds_and_destructive_continuations() {
     use crate::dispatch::{Approval, Continuation, Disposition, DispositionReport, Intent};
     for continuation in [

@@ -81,6 +81,11 @@ pub(crate) enum ExtensionRecord {
         key: String,
         before: ExtensionRead,
     },
+    Retry {
+        key: String,
+        next_key: String,
+        at_ms: u64,
+    },
     Answered {
         key: String,
         answer: ExtensionAnswer,
@@ -100,6 +105,7 @@ pub(in crate::store) struct Extension {
     origin: String,
     enrollment: String,
     key: String,
+    approval_key: String,
     approval: ExtendApproval,
     read: ExtensionRead,
     sequence: usize,
@@ -119,6 +125,19 @@ impl Extension {
 
     fn open(&self) -> bool {
         self.before.is_some() && self.answer.is_none() && self.disposition.is_none()
+    }
+
+    fn retry_at(&self) -> Option<u64> {
+        if self.disposition.is_some() {
+            return None;
+        }
+        let Some(ExtensionAnswer::Refused(receipt)) = &self.answer else {
+            return None;
+        };
+        let Refusal::RateLimited { retry_after_ms } = receipt.reason else {
+            return None;
+        };
+        Some(receipt.observed_at_ms.saturating_add(retry_after_ms))
     }
 
     fn lost(&self) -> bool {
@@ -187,7 +206,7 @@ impl Extension {
         json!({"phase":phase,"extension_key":self.key,"approval":self.approval,
             "before":self.before.as_ref().unwrap_or(&self.read),"observed":observed,
             "answer":self.answer,"disposition":self.disposition,
-            "revival":self.revival,
+            "revival":self.revival,"retry_at_ms":self.retry_at(),
             "outcome_unknown":self.disposition.is_some() || self.open(),
             "repeat_may_charge_twice":self.disposition.is_some() || self.open()})
     }
@@ -206,6 +225,7 @@ fn definitive_refusal(reason: Refusal) -> bool {
             | Refusal::Suspended
             | Refusal::InvalidRequest
             | Refusal::CeilingExceeded { .. }
+            | Refusal::RateLimited { .. }
     )
 }
 
@@ -350,6 +370,7 @@ impl<S: Storage> Store<S> {
                     origin: origin.clone(),
                     enrollment: enrollment.clone(),
                     key: key.clone(),
+                    approval_key: key.clone(),
                     approval: approval.clone(),
                     read: read.clone(),
                     sequence: self.provisiond_extensions.len(),
@@ -360,6 +381,7 @@ impl<S: Storage> Store<S> {
                 });
             }
             ExtensionRecord::Sent { key, .. }
+            | ExtensionRecord::Retry { key, .. }
             | ExtensionRecord::Answered { key, .. }
             | ExtensionRecord::RevivalObserved { key, .. }
             | ExtensionRecord::Disposed { key, .. } => key,
@@ -370,6 +392,28 @@ impl<S: Storage> Store<S> {
             .cloned()
             .ok_or(REFUSED)?;
         match record {
+            ExtensionRecord::Retry {
+                next_key, at_ms, ..
+            } => {
+                let purchase =
+                    self.extension_purchase(&extension.origin, &extension.approval.machine)?;
+                if self.provisiond_extensions.contains_key(next_key)
+                    || self.provisiond_attempts.contains_key(next_key)
+                    || !provisioning::valid_order_id(next_key)
+                    || extension
+                        .retry_at()
+                        .is_none_or(|retry_at| *at_ms < retry_at)
+                    || self
+                        .latest_extension(&purchase)
+                        .is_none_or(|current| current.key != *key)
+                {
+                    return Err(REFUSED.into());
+                }
+                extension.key.clone_from(next_key);
+                extension.sequence = self.provisiond_extensions.len();
+                extension.read = extension.before.take().ok_or(REFUSED)?;
+                extension.answer = None;
+            }
             ExtensionRecord::Sent { before, .. } => {
                 let purchase =
                     self.extension_purchase(&extension.origin, &extension.approval.machine)?;
@@ -554,14 +598,29 @@ impl<S: Storage> Store<S> {
     ) -> Result<Value, String> {
         self.procurement_ready()?;
         let purchase = self.extension_purchase(origin, machine)?;
-        let extension = self.latest_extension(&purchase).ok_or(REFUSED)?.clone();
-        if extension.before.is_some() {
+        let mut extension = self.latest_extension(&purchase).ok_or(REFUSED)?.clone();
+        let retry_at = extension.retry_at();
+        if extension.before.is_some() && retry_at.is_none() {
             return self
                 .provisiond_extension_status(api, origin, machine, now_ms)
                 .await;
         }
+        let at = observed_now(now_ms);
+        if retry_at.is_some_and(|retry_at| at < retry_at) {
+            return Ok(extension.view(None));
+        }
         if !self.extension_can_start(&purchase) {
             return Err(REFUSED.into());
+        }
+        if retry_at.is_some() {
+            let next_key = provisioning::new_order_id()?;
+            self.commit_extension(ExtensionRecord::Retry {
+                key: extension.key,
+                next_key: next_key.clone(),
+                at_ms: at,
+            })
+            .await?;
+            extension = self.provisiond_extensions[&next_key].clone();
         }
         let observed = self.read_extension_machine(api, &purchase, now_ms).await?;
         let before = observed.as_ref().unwrap_or(&extension.read);
@@ -639,7 +698,7 @@ impl<S: Storage> Store<S> {
             .latest_deposit(account)
             .is_some_and(|key| self.accepted(key).is_some());
         let funding = ExtensionFunding {
-            approval_key: extension.key.clone(),
+            approval_key: extension.approval_key.clone(),
             deadline_ms: before.grace_deadline(),
         };
         let progress = self
