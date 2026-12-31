@@ -1000,8 +1000,20 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   const chosenCommand = () => pairCommand(document.querySelector('[name="pair-reach"]:checked').value === 'nat' &&
     {relay: pairRelay.value, target: pairTarget.value}, pairKeys?.tagged);
   // The [[client]] entry a self-hosted relay needs for this phone and this server.
+  let relayWaits, relayHome;
   const relayEntry = () => diagnose({trial: {cause: 'relay', reason: 'pass'}}, {relayKey: pairKeys?.relay_pubkey,
-    server: pairValue('host') ? `${pairValue('host')}:${pairValue('port')}` : undefined}).next.command;
+    server: relayWaits ?? (pairValue('host') ? `${pairValue('host')}:${pairValue('port')}` : undefined)}).next.command;
+  // A server that was just rented waits for a relay of one's own: the same entry, with its real address.
+  function relayAccess(server, place) {
+    if (server === relayWaits) return;
+    const block = id('m13-relay-access');
+    relayHome ??= block.parentElement;
+    relayWaits = server;
+    (server ? place : relayHome).append(block);
+    block.open = Boolean(server);
+    if (server) askPairingKeys();
+    showPairCommand();
+  }
   function showPairCommand() {
     const nat = document.querySelector('[name="pair-reach"]:checked').value === 'nat';
     for (const node of document.querySelectorAll('[data-behind-nat]')) node.hidden = !nat;
@@ -3672,7 +3684,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       if (pointResults.get(name)?.[2] === 'Held — sends when you are back online.') pointResults.delete(name);
       if (ready && target(name)) askPoints(name, {kind: 'view'});
     },
-    selectedMachine() { return machine; },
+    selectedMachine() { return machine; }, relayAccess,
     // A task card's own Restore button, for the server on screen.
     restoreInference(name) { if (ready && name === machine) restoreInference(); },
     // The AI gate and conversation move between screens only through these.

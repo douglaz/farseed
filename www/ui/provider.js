@@ -853,18 +853,22 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   }
 
   // The address of a relay of one's own is typed in the first provider's form, which is not shown here.
+  const relayNote = document.createElement('p');
+  relayNote.textContent = 'Your relay must let this phone in. After the order, Farseed shows the entry to add to the relay’s configuration.';
   let relayHome;
   let relayOff;
   function relayField(here) {
-    const shown = [id('tau-provider-relay-guidance'), id('tau-provider-relay-field')], access = id('tau-relay-access'), field = id('tau-provider-relay');
+    const own = id('tau-provider-relay-field'), access = id('tau-relay-access'), field = id('tau-provider-relay');
     if (here) {
       relayOff ??= field.disabled;
       field.disabled = false;
-      if (shown.every(node => node.parentElement === access)) return;
-      relayHome = shown.map(node => node.parentElement === access ? relayHome[shown.indexOf(node)] : node.parentElement);
-      access.append(...shown);
+      relayNote.hidden = id('tau-pass-mode').value !== 'manual';
+      if (own.parentElement === access) return;
+      relayHome = own.parentElement;
+      access.append(relayNote, own);
     } else if (relayHome) {
-      shown.forEach((node, at) => { if (node.parentElement === access) relayHome[at].append(node); });
+      relayNote.remove();
+      relayHome.append(own);
       relayHome = undefined;
       field.disabled = relayOff;
       relayOff = undefined;
@@ -1073,6 +1077,10 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       if (screen === 'order') title = drawOrder();
     }
     relayField(screen === 'review');
+    // A relay of one's own lets the phone in only after its operator added the entry with this server's address.
+    const waits = screen === 'order' && kind(answer ?? {}) === 'contact' && answer.status && answer.endpoint.profile !== 'paid-v2';
+    slots.entry.hidden = !waits;
+    workspace.relayAccess(waits ? `${answer.endpoint.host}:${answer.endpoint.port}` : undefined, slots.entry);
     if (id('rent-pay-title').textContent !== title) id('rent-pay-title').textContent = title;
     rented.draw();
     const only = (key, on, words, build) => {
@@ -1122,6 +1130,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       add('approval', 'after', 'tau-relay-access');
       add('order', 'prepend', 'm4-purchase-controls');
       slots.order.setAttribute('aria-live', 'polite');
+      add('entry', 'after', 'm4-purchase-controls');
       add('look', 'after', 'm4-purchase-controls');
       add('restored', 'after', 'm10-restored-note');
       add('reopen', 'append', 'm4-vault-options');

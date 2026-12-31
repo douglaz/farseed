@@ -574,7 +574,7 @@ export const rentalScenarios = {
     q('#tau-pass-mode').value = 'manual';
     q('#tau-pass-mode').dispatchEvent(new Event('change', {bubbles: true}));
     await serve();
-    check(visible(q('#tau-provider-relay')) && !q('#tau-provider-relay').disabled && visible(q('#tau-provider-relay-guidance')), 'the address and what it needs');
+    check(visible(q('#tau-provider-relay')) && !q('#tau-provider-relay').disabled && /After the order, Farseed shows the entry/.test(q('#tau-relay-access').innerText), 'the address and what it needs');
     expect('rent-confirm', 'a relay of one’s own');
     await shot('A2-relay');
     q('#tau-provider-relay').value = 'wss://mine.example/';
@@ -584,7 +584,21 @@ export const rentalScenarios = {
     tick();
     await press('Approve and pay');
     check(asks('approve')[0].plan.relay === 'wss://mine.example/', 'the typed relay is approved');
-    check(q('#tau-provider-approval-form').contains(q('#tau-provider-relay')) && q('#tau-provider-approval-form').contains(q('#tau-provider-relay-guidance')), 'the other review has its field again');
+    check(q('#tau-provider-approval-form').contains(q('#tau-provider-relay')) && !/After the order/.test(q('#tau-relay-access').textContent), 'the other review has its field again');
+  },
+  // A relay of one's own lets the phone in only with an entry in its configuration. Only a server that does not answer asks for it.
+  async rentalRelayEntry({q, tap, check, message, posted, account, comeBack, open, orderSmall, endpoint, seen, visible}) {
+    account();
+    await open();
+    await orderSmall();
+    const contact = {phase: 'first_contact', approval: null, machines: [{machine: 'server-1', vendor_id: 'v1'}]}, block = q('#m13-relay-access'), home = block.parentElement;
+    const shown = async (own, status) => { await comeBack({phase: 'first_contact', endpoint: {...endpoint, ...(own && {profile: 'v1'})}, ...(status && {status})}, contact); return visible(block); };
+    check(!await shown(false, {refused: 'failed'}) && !await shown(true), 'no entry for a relay pass, and none while the server answers');
+    check(await shown(true, {refused: 'relay', reason: 'pass'}), `the entry for a relay of one’s own: ${seen()}`);
+    message({pairing_keys: {request: posted().map(item => item?.request?.pairing_keys).filter(Boolean).at(-1).request, generation: '1', keys: {authorized_keys: 'x', tagged: 'x', relay_pubkey: 'ab'.repeat(32)}}});
+    check(q('#m13-relay-entry').textContent.includes('ab'.repeat(32)) && q('#m13-relay-entry').textContent.includes('"192.0.2.10:22"') && visible(q('#m13-copy-relay-entry')), `this phone’s key and the server’s address: ${q('#m13-relay-entry').textContent}`);
+    tap('#m4-back');
+    check(block.parentElement === home && !block.open && !q('#m13-relay-entry').textContent.includes('192.0.2.10'), 'the connect screen has its block back');
   },
   // A stop says what is true: about the balance, the server and the request.
   async rentalStops({open, check, says, seen, account, orderSmall, comeBack, world}) {
