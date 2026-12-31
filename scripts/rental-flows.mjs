@@ -846,6 +846,23 @@ export const rentalScenarios = {
     await release('delete', {phase: 'deletion_accepted'});
     expect('home', 'a deletion does not call the person back');
   },
+  // Hidden during the first read of a server, the page asks nothing until it is back.
+  async rentalHidden({open, check, asks, says, settled, serve, hide, send, report, world, owned}) {
+    world.answers = {machine_status: () => undefined};
+    await open(owned());
+    workspace.showServer('server-1');
+    await serve();
+    hide(true);
+    await settled();
+    const before = asks('machine_status').length;
+    await settled();
+    check(asks('machine_status').length === before, 'a hidden page asks nothing');
+    world.answers = undefined;
+    hide(false);
+    send(report(owned()));
+    await serve();
+    says('Paid until about');
+  },
 
   // Deleting: one approval, a lost answer, a request that never arrived, and a server that never proved itself.
   async rentalDelete({q, open, tap, expect, check, asks, says, press, later, world, running, owned, openServer, serve, report, send, endpoint, visible, shot}) {

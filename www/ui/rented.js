@@ -81,8 +81,9 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
     const go = bound(act);
     if (wait !== undefined) timer = setTimeout(() => { timer = undefined; background(go); }, Math.max(wait, quiet()));
   }
-  // A step by itself, not before the time that the provider asked us to wait for.
+  // A step by itself, not before the time that the provider asked us to wait for. Hidden, the page asks nothing.
   const soon = act => {
+    if (document.hidden) return;
     if (quiet()) again(0, act);
     else background(bound(act));
   };
