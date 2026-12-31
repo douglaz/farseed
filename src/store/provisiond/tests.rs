@@ -1227,7 +1227,11 @@ fn provisiond_late_disposed_order_prevents_a_second_create() {
         121_000
     );
     let mut store = reopen(&store);
-    assert_eq!(store.provisiond_status(ORIGIN)["phase"], "order_not_found");
+    let status = store.provisiond_status(ORIGIN);
+    assert_eq!(
+        (&status["phase"], &status["without_server"]),
+        (&json!("order_not_found"), &Value::Null)
+    );
     restore_balance(&mut store, &mut api, 'd', 1);
     assert!(block_on(store.provisiond_dispose_order(ORIGIN, &original)).is_err());
     restore_balance(&mut store, &mut api, 'b', 2);

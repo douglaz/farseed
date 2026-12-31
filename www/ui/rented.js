@@ -83,7 +83,8 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     : state(view) === 'deletion_unknown' ? RENTED_PACE.open : graceEnd(view) > Date.now() ? Math.min(graceEnd(view) - Date.now() + 1000, 0x7fffffff) : undefined;
 
   // The order of a server that ended as failed while the provider named that server, from the vault's own record.
-  const failedOrder = name => /^(gone|delet)/.test(state(seen.get(name)) ?? '') ? undefined
+  // A deletion that the provider refused or could not do leaves that server where it was.
+  const failedOrder = name => ['gone', 'deleting', 'deletion_unknown', 'deletion_not_found'].includes(state(seen.get(name))) ? undefined
     : vault().status.machines?.find(server => server.machine === name && server.failed_order);
 
   // One line for a server that cannot be worked on now. Its page then shows nothing but the rental.

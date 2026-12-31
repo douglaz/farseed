@@ -167,7 +167,7 @@ function healthStatus(base, view) {
   return text === 'Setup pending' ? base : ['Healthy', 'ok'];
 }
 
-const order = ['Paid time is over', 'Needs attention', 'Unreachable', 'Switched off', 'Deletion not confirmed', 'Needs your decision', 'Setup not finished', 'Paused', 'Purchase in progress', 'Working', 'Setup pending', 'Restored · not yet checked'];
+const order = ['Paid time is over', 'Order failed', 'Needs attention', 'Unreachable', 'Switched off', 'Deletion not confirmed', 'Needs your decision', 'Setup not finished', 'Paused', 'Purchase in progress', 'Working', 'Setup pending', 'Restored · not yet checked'];
 // Most urgent first; Healthy last. Equal states keep their saved order.
 const severity = text => {
   const rank = order.indexOf(text);

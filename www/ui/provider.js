@@ -63,6 +63,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   let cards = [];
   let missing;
   let listed = false;
+  // Whether the balance was read for the list that is on the screen.
+  let counted = false;
   // Why the list is empty: sold out, without prices, or nothing that fits.
   let empty;
   let chosen;
@@ -185,8 +187,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   // The vault names no servers while it checks its saved work, and also when it has none.
   const resting = () => ['suspended', 'reconciling', 'ended'].includes(report.lifecycle_state);
   const waitingServer = () => resting() ? undefined
-    // An earlier order that failed is not the one that waits for its first contact.
-    : status.machines?.find(server => !saved(server.machine) && !(server.failed_order && status.phase === 'first_contact'))?.machine;
+    // An earlier order that failed is not the one on the screen.
+    : status.machines?.find(server => !saved(server.machine) && (!server.failed_order || server.failed_order === answer?.operation?.id))?.machine;
   const name = () => status.approval?.machine ?? answer?.endpoint?.machine ?? waitingServer();
   // An order that was approved and has no saved server yet. `left`: the person is choosing again.
   const running = () => Boolean(settings && ready) && (activating || (phaseOpen.includes(status.phase)
@@ -406,6 +408,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     const got = await ask('read', {request: {read: 'balance'}});
     if (got.dropped) return;
     balance = got;
+    counted = true;
     if (order && got.activation_minimum_sats > order.card.total) order.minimum = got.activation_minimum_sats;
     draw();
   }
@@ -576,8 +579,9 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     } else if (workspace.view() !== from) again(0);
     else if (isOpen()) { show(); again(0); } else await choose();
   }
-  const details = () => [`Provider: ${settings.name}`, `Server: ${name() ?? 'unavailable'}`,
-    `Server at the provider: ${status.machines?.find(server => server.machine === name())?.vendor_id ?? answer?.operation?.machine_id ?? 'unavailable'}`,
+  const ordered = () => status.without_server ?? name();
+  const details = () => [`Provider: ${settings.name}`, `Server: ${ordered() ?? 'unavailable'}`,
+    `Server at the provider: ${status.machines?.find(server => server.machine === ordered())?.vendor_id ?? answer?.operation?.machine_id ?? 'unavailable'}`,
     `Order: ${answer?.operation?.id ?? answer?.accepted?.id ?? 'unavailable'}`, `Payment request: ${status.last_invoice?.id ?? 'unavailable'}`,
     `Time: ${new Date().toISOString()}`].join('\n');
 
@@ -708,7 +712,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
           if (await readStatus()) await reapprove(approval ?? undefined);
         }], ['Keep checking', () => go()]]};
       case 'failed_named': {
-        const known = got.balance?.available_sats ?? money();
+        // The page of a server brings its own reading, also when that gave no number.
+        const known = 'balance' in got ? got.balance?.available_sats : money();
         return {title: 'The order failed, but there may be a server', text: [
           `The provider names a server for this order: ${got.operation.machine_id}. It may be billing. ${known === undefined ? 'What you paid went into your balance. If the server runs, it uses that up.' : kept(known)} Write to the provider before you order again: ${settings.contact}.`],
         more: [other], copy: true};
@@ -800,7 +805,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     document.body.dataset.rental = otherOpen() ? 'only' : picked ? 'chosen' : shown.length ? 'beside' : '';
     const bar = shown.length > 0 && Boolean(picked || !others);
     const text = typeof note === 'string' ? note : '';
-    paint(slots.shop, [scene, minimum, note, chosen, bar, settled, listed, empty, others, canList(), money(), shown.map(card => [card.key, card.total, card.offer.size])], () => {
+    paint(slots.shop, [scene, minimum, note, chosen, bar, settled, listed, empty, others, canList(), counted && money(), shown.map(card => [card.key, card.total, card.offer.size])], () => {
       if (text) el(slots.shop, 'p', text).setAttribute('role', 'status');
       if (!settled) {
         const box = el(slots.shop, 'section', '', 'step');
@@ -820,7 +825,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         return;
       }
       if (!canList()) return;
-      if (money()) el(slots.shop, 'p', `Your balance at ${settings.name} has ${sats(money())} sats.`);
+      if (counted && money()) el(slots.shop, 'p', `Your balance at ${settings.name} has ${sats(money())} sats.`);
       if (!listed) el(slots.shop, 'p', `Loading the servers of ${settings.name}…`, 'hint').setAttribute('role', 'status');
       else if (!shown.length) {
         const box = el(slots.shop, 'section', '', 'step');
@@ -1077,12 +1082,14 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     if (screen === 'shop') {
       drawShop();
       if (canList() && !listed && !sent() && !busy && !stale && !document.hidden) {
+        counted = false;
         if (quiet > Date.now()) {
           missing = {phase: 'rate_limited', retry_at_ms: quiet};
           listed = true;
           return draw();
         }
-        press(async () => { await load(); await readBalance(); });
+        // The sizes do not wait for the balance.
+        press(async () => { await load(); readBalance(); });
       }
     } else {
       document.body.dataset.rental = screen;

@@ -811,6 +811,29 @@ export const rentalScenarios = {
     check(!/Add time|Setup pending|Installed AI tools/.test(seen()), 'no time is sold for it, and no work is offered');
     check(asks('advance').length === orders, 'the order is not asked about again');
     await shot('F1-server');
+    // A deletion that was not carried out leaves the server where it was.
+    for (const deletion of [{phase: 'delete_refused'}, {phase: 'deletion_failed', operation: {id: 'o2'}}]) {
+      world.machine = running({deletion}, {id: 'v9'});
+      await reopen();
+      expect('home', 'nothing is under way');
+      check(q(row).innerText.includes('Order failed'), `${deletion.phase}: ${q(row).innerText.replace(/\s+/g, ' ')}`);
+      tap(row);
+      await serve();
+      for (const text of [words, 'Remove from list', 'The provider did not delete the server', 'Delete it again']) says(text);
+      check(!/Setup pending|Installed AI tools/.test(seen()), `${deletion.phase}: no work is offered`);
+    }
+    // Without an answer the balance of an earlier reading is not named.
+    world.balance = {available_sats: 4000};
+    workspace.go('home');
+    q('#m2-new').click();
+    await serve();
+    says('Your balance at Example Cloud has 4,000 sats.');
+    world.machine = {phase: 'no_network'};
+    workspace.go('home');
+    tap(row);
+    await serve();
+    says('What you paid went into your balance. If the server runs, it uses that up.');
+    check(!/sats are in your balance/.test(seen()), `an old balance: ${seen().replace(/\s+/g, ' ')}`);
     // A later server is saved: the failed order neither takes its place nor goes away.
     const {poc_targets: [target]} = owned(), saved = {poc_targets: [{...target, machine: 'server-2'}]};
     world.status = {...world.status, machines: [{machine: 'server-2', vendor_id: 'v2'}, lost]};
@@ -818,6 +841,7 @@ export const rentalScenarios = {
     await reopen(saved);
     expect('home', 'the later order is finished');
     check(asks('advance').length === orders && q(row).innerText.includes('Order failed'), 'it is still in the list');
+    check(document.querySelector('[data-machine-name]').dataset.machineName === 'server-1', 'it comes before a server without a problem');
     tap(row);
     await serve();
     says('It may be billing. What you paid went into your balance. If the server runs, it uses that up.');
@@ -832,7 +856,7 @@ export const rentalScenarios = {
     check(q(row).innerText.includes('Deleted'), 'the server is gone');
   },
   // An order that ended with nothing bought leaves no server in the list, and its payment stays visible. A lost order keeps its row.
-  async rentalFailedNoServer({q, open, expect, check, says, account, orderSmall, comeBack, relock, send, report, serve, tap, seen, world, shot}) {
+  async rentalFailedNoServer({q, open, expect, check, says, account, orderSmall, comeBack, relock, send, report, serve, tap, seen, press, cards, posted, message, world, shot}) {
     account();
     await open();
     await orderSmall();
@@ -856,6 +880,31 @@ export const rentalScenarios = {
     await serve();
     says('Your balance at Example Cloud has 11,000 sats.');
     await shot('F2-sizes');
+    // A later order fails too, beside an earlier one that may have left a server. The copied text is about the later one.
+    world.balance = {available_sats: 4000};
+    workspace.go('home');
+    await orderSmall();
+    await comeBack(() => {
+      world.status = {...world.status, phase: 'failed', approval: null, without_server: 'server-2', machines: [{machine: 'server-1', vendor_id: 'v9', failed_order: 'o1'}]};
+      return {phase: 'failed', operation: {id: 'o2', failure: 'tenant_suspended'}};
+    }, {phase: 'operation'});
+    let copied;
+    Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {writeText: async text => { copied = text; }}});
+    await press('Copy details for the provider');
+    check(/Server: server-2\nServer at the provider: unavailable\nOrder: o2\n/.test(copied), `the details: ${copied}`);
+    // The sizes do not wait for the balance, and an earlier number is not shown as the one of now.
+    await comeBack(() => {
+      world.status = {...world.status, phase: 'failed'};
+      return {phase: 'failed', operation: {id: 'o2', failure: 'other'}};
+    }, {phase: 'operation'});
+    says('Nothing was bought. Your 4,000 sats are in your balance.');
+    world.answers = {read: ({request}) => (request.read === 'balance' ? undefined : {offers: world.offers})};
+    await press('Choose a server');
+    check(cards().length && !/Loading the servers|4,000 sats\./.test(seen()), `the sizes, and no old balance: ${seen().replace(/\s+/g, ' ')}`);
+    world.answers = {};
+    message({provisiond: {request: posted().map(item => item.request?.provisiond).filter(item => item?.ask.request?.read === 'balance').at(-1).request, available_sats: 300}});
+    await serve();
+    says('Your balance at Example Cloud has 300 sats.');
   },
   // ARC-30: the smallest first payment, on the review and beside the invoice.
   async rentalSmallestPayment({open, says, orderSmall, world, account, cards, press, tap, serve}) {
