@@ -66,9 +66,10 @@ export function rentalKit({q, check, message, posted, settled, base, send, scree
     send(report(more));
     await serve();
   };
-  // Runs what the page put off: its next question about an order.
+  // Runs what the page put off, at its time: its next question about an order.
   const later = async () => {
-    const due = window.putOff.splice(0);
+    const due = window.putOff.splice(0), clock = Date.now, ahead = Math.max(0, ...due.map(({ms}) => ms));
+    Date.now = () => clock() + ahead;
     for (const {run} of due) run();
     await serve();
   };
@@ -435,6 +436,11 @@ export const rentalScenarios = {
     await comeBack({refused: {reason: {rate_limited: {retry_after_ms: 1}}, observed_at_ms: Date.now() - 1000}}, {phase: 'refused'});
     await press('Try again');
     check(asks('advance').at(-1).another_deposit === undefined, 'the order itself is asked about again');
+    // The same after a reload, when the worker names only the time.
+    await comeBack({retry_at_ms: Date.now() - 1000}, {phase: 'refused'});
+    says('You can try again now.');
+    await press('Try again');
+    check(asks('advance').at(-1).another_deposit === undefined, 'and no payment request');
   },
   // A wait for which the provider names no time ends too, and nothing is asked before.
   async rentalWait({q, open, check, asks, says, account, orderSmall, comeBack, settled}) {
@@ -498,7 +504,7 @@ export const rentalScenarios = {
     q('#tau-pass-mode').value = 'manual';
     q('#tau-pass-mode').dispatchEvent(new Event('change', {bubbles: true}));
     await serve();
-    check(visible(q('#tau-provider-relay')) && visible(q('#tau-provider-relay-guidance')), 'the address and what it needs');
+    check(visible(q('#tau-provider-relay')) && !q('#tau-provider-relay').disabled && visible(q('#tau-provider-relay-guidance')), 'the address and what it needs');
     expect('rent-confirm', 'a relay of one’s own');
     await shot('A2-relay');
     q('#tau-provider-relay').value = 'wss://mine.example/';
@@ -518,7 +524,7 @@ export const rentalScenarios = {
     await orderSmall();
     await comeBack({refused: {reason: 'sold_out', observed_at_ms: 1}}, {phase: 'refused'});
     check(!/in your balance/.test(seen()), 'an empty balance holds nothing');
-    says('Your balance is empty.');
+    says('Your balance has no free sats now.');
     await comeBack(() => ({phase: 'failed', operation: {id: 'o1', failure: 'other', machine_id: 'v9'}}), {phase: 'operation'});
     says('The provider names a server for this order: v9.');
     check(!/Nothing was bought/.test(seen()), 'there may be a server');
@@ -548,6 +554,15 @@ export const rentalScenarios = {
     workspace.go('home');
     await orderSmall();
     says('The smallest first payment here is 5,000 sats.');
+  },
+  // An invoice of a balance that cannot be reached is not offered.
+  async rentalClosedInvoice({q, open, check, says, world, account, serve, offer, visible}) {
+    account({phase: 'funding', approval: {offer: offer('small', 2, 4, 40), region: 'nbg1', machine: 'server-1', relay: 'wss://relay.example/', max_commitment_sats: 11000}});
+    world.balance = {phase: 'closed', invoice_issued: true};
+    await open();
+    await serve();
+    says('Do not pay it any more.');
+    check(!visible(q('#m16-order a[href^="lightning:"]')), 'no invoice to pay');
   },
 
   // Both providers on one page: one choice, and each review names the other's open order.

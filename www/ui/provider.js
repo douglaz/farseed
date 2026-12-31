@@ -210,8 +210,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     pause();
     if (isOpen() && !step) timer = setTimeout(() => {
       timer = undefined;
-      // One loop: a step that is under way ends first.
-      if (!busy) loop = loop.then(() => go());
+      // One loop: a step that is under way ends first, and may have learned of a wait.
+      if (!busy) loop = loop.then(() => (quiet > Date.now() ? again(0) : go())).catch(() => {});
     }, Math.min(Math.max(wait, quiet - Date.now()), 0x7fffffff));
   }
 
@@ -235,7 +235,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       return;
     }
     const sort = kind(got);
-    if (['sold_out', 'not_on_sale', 'terms', 'failed'].includes(sort)) {
+    if (['sold_out', 'not_on_sale', 'terms', 'failed', 'failed_named', 'rejected'].includes(sort)) {
       balance = await ask('read', {request: {read: 'balance'}});
       if (sort === 'terms') await load();
     }
@@ -244,6 +244,12 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       const read = await ask('read', {request: {read: 'balance'}});
       if (read.dropped) return;
       balance = read;
+      // Nobody pays into a balance that is closed or opened elsewhere.
+      if (['closed', 'credential_rejected'].includes(read.phase)) {
+        answer = read;
+        draw();
+        return;
+      }
     }
     if (got.phase === 'pinned' && saved(got.target.machine)) {
       answer = undefined;
@@ -316,7 +322,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       return ['host-introduction-expired', 'host-certificate-refused'].includes(got.status?.refused) ? 'identity' : 'contact';
     }
     if (got.phase === 'unknown' || (got.unknown && status.phase === 'unknown')) return 'unknown';
-    if (got.unknown || got.retry_at_ms && !got.phase) return got.retry_at_ms > Date.now() ? 'rate_limited' : 'invoice_missing';
+    // After its wait a refused order is still an order, and no payment request.
+    if (got.unknown || got.retry_at_ms && !got.phase) return got.retry_at_ms > Date.now() || got.retry_at_ms && status.phase === 'refused' ? 'rate_limited' : 'invoice_missing';
     return {no_network: 'silent', operation: 'ordered', machine: 'ordered', terms_changed: 'terms', activation_minimum_changed: 'terms',
       relay_changed: 'relay_changed', order_disposed: 'relay_changed', not_activated: 'minimum'}[got.phase] ?? got.phase ?? 'silent';
   }
@@ -554,7 +561,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   // The smallest payment that opens the balance, while nothing was paid into it.
   const firstPayment = () => Number.isSafeInteger(balance?.activation_minimum_sats) ? balance.activation_minimum_sats : undefined;
   const money = () => Number.isSafeInteger(balance?.available_sats) ? balance.available_sats : undefined;
-  const kept = () => money() ? `Your ${sats(money())} sats are in your balance.` : money() === 0 ? 'Your balance is empty.' : 'What you paid is in your balance.';
+  const kept = () => money() ? `Your ${sats(money())} sats are in your balance.` : money() === 0 ? 'Your balance has no free sats now.' : 'What you paid is in your balance.';
 
   function invitation(parent, prefix) {
     const label = el(parent, 'label', prefix === 'm16-fold' ? 'Invitation code for another provider ' : 'Invitation code ');
@@ -705,7 +712,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     document.body.dataset.rental = otherOpen() ? 'only' : picked ? 'chosen' : shown.length ? 'beside' : '';
     const bar = shown.length > 0 && Boolean(picked || !others);
     const text = typeof note === 'string' ? note : '';
-    paint(slots.shop, [scene, minimum, note, chosen, bar, settled, listed, others, canList(), shown.map(card => [card.key, card.total, card.offer.size])], () => {
+    paint(slots.shop, [scene, minimum, note, chosen, bar, settled, listed, empty, others, canList(), shown.map(card => [card.key, card.total, card.offer.size])], () => {
       if (text) el(slots.shop, 'p', text).setAttribute('role', 'status');
       if (!settled) {
         const box = el(slots.shop, 'section', '', 'step');
@@ -763,15 +770,20 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
 
   // The address of a relay of one's own is typed in the first provider's form, which is not shown here.
   let relayHome;
+  let relayOff;
   function relayField(here) {
-    const shown = [id('tau-provider-relay-guidance'), id('tau-provider-relay-field')], access = id('tau-relay-access');
+    const shown = [id('tau-provider-relay-guidance'), id('tau-provider-relay-field')], access = id('tau-relay-access'), field = id('tau-provider-relay');
     if (here) {
+      relayOff ??= field.disabled;
+      field.disabled = false;
       if (shown.every(node => node.parentElement === access)) return;
       relayHome = shown.map(node => node.parentElement === access ? relayHome[shown.indexOf(node)] : node.parentElement);
       access.append(...shown);
     } else if (relayHome) {
       shown.forEach((node, at) => { if (node.parentElement === access) relayHome[at].append(node); });
       relayHome = undefined;
+      field.disabled = relayOff;
+      relayOff = undefined;
     }
   }
 
