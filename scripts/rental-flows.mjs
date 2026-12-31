@@ -1239,6 +1239,15 @@ export const rentalScenarios = {
     says('Your relay pass lasts until');
     check(!renews(), 'no renewal yet');
     await shot('D2-pass');
+    // The time of the warning begins while the page is open.
+    pass('active', 7);
+    world.pass.expires += 8;
+    await openServer(running());
+    check(!renews(), 'no renewal before the last week');
+    const clock = Date.now;
+    Date.now = () => clock() + 10000;
+    for (const {run} of window.putOff.splice(0)) run();
+    check(renews(), 'the renewal is offered from then on, before the relay answers again');
     pass('active', 3);
     await openServer(running());
     says('Your relay pass lasts until');

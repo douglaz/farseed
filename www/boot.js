@@ -4528,6 +4528,7 @@ function scheduleSavedPassCheck(expires) {
     if (paidPass() && passUrl() === saved && !passState.busy) sendPass('status');
     else refreshSavedPass(true);
     renderPassAlert();
+    rental.draw();
   }, at - now);
 }
 function receiveSavedPass(value) {
