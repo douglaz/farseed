@@ -278,7 +278,9 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
         return;
       case 'silent': {
         if (view.phase === 'unknown') {
-          scene('The provider does not show this server now', `${rental(here.machine)
+          // It shows the server, in a state that has no words here.
+          if (view.machine?.id) scene('The provider reports something we do not know', `Look again in a few minutes. If this stays, write to the provider: ${settings().contact}.`);
+          else scene('The provider does not show this server now', `${rental(here.machine)
             ? 'The balance that is open here does not show this server. Another balance may have paid for it, or the server is gone.' : 'It may be gone.'} If this stays, write to the provider: ${settings().contact}.`);
           button(box, 'Look again', read);
           copyButton(box, 'Copy details for the provider', details);

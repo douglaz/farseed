@@ -568,6 +568,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     else if ([from, workspace.view()].includes('home')) {
       asksOld = false;
       balance = await ask('read', {request: {read: 'balance'}});
+      // A server that was opened meanwhile is read again where it is.
+      if (rentedView()) await rented.reopened();
     } else if (workspace.view() !== from) again(0);
     else if (isOpen()) { show(); again(0); } else await choose();
   }

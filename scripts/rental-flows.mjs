@@ -749,6 +749,10 @@ export const rentalScenarios = {
     says('Farseed could not ask for the price. Nothing was approved.');
     await openServer(unread('unknown'));
     says('Another balance may have paid for it, or the server is gone.');
+    // A state without words here is no missing server.
+    await openServer(running({phase: 'unknown'}, {state: 'unknown'}));
+    says('The provider reports something we do not know');
+    check(!seen().includes('Another balance'), 'this balance does show it');
   },
   // The old balance opens after the person has left Home: they stay where they are.
   async rentalLateBalance({q, open, check, expect, asks, press, serve, posted, message, world}) {
@@ -764,6 +768,35 @@ export const rentalScenarios = {
     await serve();
     expect('ai-gate', 'the balance opens');
     check(asks('read').length === 1, 'and is read for Home');
+  },
+  // The server that was opened before a late balance is read again, on its own page.
+  async rentalLateServer({q, open, expect, says, press, hide, send, report, serve, posted, message, world, running, account}) {
+    world.machine = {error: 'refused'};
+    const more = {restored: true, poc_targets: [{machine: 'server-1', host: '192.0.2.10', port: 22, user: 'root', pin: 'SHA256:' + 'A'.repeat(43), restored: true,
+      rental: {provider: 'provisiond', origin: 'https://balance.example', vendor_id: 'v1'}}]};
+    await open(more);
+    // Without an open balance the server cannot be read, for example after a look into another app.
+    workspace.showServer('server-1');
+    await serve();
+    hide(true);
+    hide(false);
+    send(report(more));
+    await serve();
+    workspace.go('home');
+    await serve();
+    q('#m4-vault-options').open = true;
+    q('#m16-old-code').value = 'pvd_r_' + 'e'.repeat(64);
+    world.answers = {restore: () => undefined};
+    await press('Open balance');
+    workspace.showServer('server-1');
+    await serve();
+    account();
+    world.machine = running();
+    const {request} = posted().map(item => item.request?.provisiond).filter(item => item?.ask.action === 'restore').at(-1);
+    message({provisiond: {request, restored: true}});
+    await serve();
+    expect('machine-detail', 'the server stays open');
+    says('Paid until about');
   },
   // An invoice of a balance that cannot be reached is not offered.
   async rentalClosedInvoice({q, open, check, says, world, account, serve, offer, visible}) {
