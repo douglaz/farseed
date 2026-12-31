@@ -56,6 +56,7 @@ async function observe(tls, settings) {
     ['/ui/goals.js', ['ui/goals.js', 'text/javascript']],
     ['/ui/pairing.js', ['ui/pairing.js', 'text/javascript']],
     ['/ui/provider.js', ['ui/provider.js', 'text/javascript']],
+    ['/ui/rented.js', ['ui/rented.js', 'text/javascript']],
     ['/ui/recipes.js', ['ui/recipes.js', 'text/javascript']],
     ['/ui/connect.js', ['ui/connect.js', 'text/javascript']],
     ['/ui/voice.js', ['ui/voice.js', 'text/javascript']],

@@ -840,7 +840,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
 
   const backTo = {
     'add-server': 'home', 'rent-confirm': 'rent-server', 'rent-pay': 'home',
-    'pair-confirm': 'pair-connect', 'machine-detail': 'home', 'remove-server': 'machine-detail',
+    'pair-confirm': 'pair-connect', 'machine-detail': 'home', 'remove-server': 'machine-detail', 'rented-server': 'machine-detail',
   };
   function backScreen() {
     if (view === 'rent-server' || view === 'pair-connect') return startFrom;
@@ -2409,11 +2409,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   }
   // The servers whose status the screen shows: the lists on the first screens, and the switcher on a server's page.
   function statusNames(screen) {
-    const listed = ['home', 'ai-chat', 'machine-detail'].includes(screen) && !waiting() ? targets().map(server => server.machine).filter(name => !removed(name)) : [];
+    const listed = ['home', 'ai-chat', 'machine-detail'].includes(screen) && !waiting() ? targets().map(server => server.machine).filter(name => !removed(name) && !rental?.label(name)) : [];
     return ['machine-detail', 'installing', 'ready'].includes(screen) && target(machine) ? [machine, ...listed.filter(name => name !== machine)] : listed;
   }
 
   function savedStatus(name) {
+    const rentedNow = rental?.label(name);
+    if (rentedNow) return rentedNow;
     const {session, task} = work(name);
     const verdict = task?.verdict ?? (!session ? target(name)?.latest_work?.verdict : undefined);
     if (purchaseOpen() && (purchase().machine === name || !name) || rental?.open() === name) return ['Purchase in progress', 'warn'];
@@ -2648,6 +2650,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     }
     renderToolNotes('m2-tool-notes', server, states(machine).filter(tool => ['service', 'cli'].includes(tool.how)));
     const next = renderConnect('machine-detail', server, session, task);
+    // A server that is switched off or gone offers its rental's one step, and no work.
+    if (rental?.label(machine)) return undefined;
     if (initial || left || (session && !finished(task))) return resume;
     if (needsRepair && maintenance) return repair;
     return next ?? (session ? resume : maintenance ? health : undefined);
@@ -3696,6 +3700,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       topUp = !gateFlow;
       topUpBaseline = (report.credit?.invoices ?? []).filter(item => item.outcome === 'paid').length;
       go('ai-credit');
+    },
+    // A page of the server's rental, also for a server that was never saved.
+    showRented(name, next) {
+      if (!ready) return;
+      machine = name;
+      path = undefined;
+      go(next);
     },
     reviewPurchase() { rental?.use(false); path = 'rent'; reviewRequested = true; },
     // The second provider's rental uses the same three screens.

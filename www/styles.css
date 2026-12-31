@@ -148,6 +148,7 @@ body[data-rental="chosen"] #tau-provider-size-choice,
 body[data-rental="only"] :is(#tau-provider-selection-form, #tau-provider-catalogue, #m10-offers-retry),
 body[data-rental="review"] :is(#tau-provider-selection-view, #tau-provider-approval-form, #tau-provider-cancel-unpaid, #tau-provider-delivery-summary),
 body[data-rental="order"] :is(#m4-purchase-controls > :not(#m16-order), #tau-provider-cancel-unpaid, #tau-provider-delivery-summary) { display: none; }
+body[data-rented="only"] #m2-dashboard > :not(h1, #m2-machine-summary, #m16-server, #m2-task-logs) { display: none; }
 #m16-shop > .stack { margin: 12px 0 10px; }
 .step.needs-care { border-color: var(--warn); background: var(--warn-soft); }
 .recovery-code { font: 600 1rem/1.5 ui-monospace, monospace; overflow-wrap: anywhere; user-select: all; }

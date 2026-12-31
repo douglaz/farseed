@@ -13,6 +13,8 @@ const ANSWER_LIMIT_MS = 120000;
 // How long to wait before asking again. An answer that is not here waits for a press.
 const PACE = {paying: 15000, ordered: 5000, contact: 3000, unknown: 15000};
 
+import {createRented} from './rented.js';
+
 export const providerFields = ['provisiond_name', 'provisiond_terms', 'provisiond_contact', 'provisiond_account', 'provisiond_headroom_sats'];
 
 // The provider the settings name, or null when a field is missing or unusable.
@@ -112,14 +114,18 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     const settle = open.get(request);
     open.delete(request);
     // A wait without a time gets one here, once.
-    if (waits(value)) value.retry_at_ms = retryAt(value);
-    if (refusalOf(value) === 'rate_limited' || value.phase === 'rate_limited') quiet = Math.max(quiet, value.retry_at_ms);
+    for (const part of [value.machine, value.balance, value]) {
+      if (!part || typeof part !== 'object' || !waits(part)) continue;
+      part.retry_at_ms = retryAt(part);
+      if (refusalOf(part) === 'rate_limited' || part.phase === 'rate_limited') quiet = Math.max(quiet, part.retry_at_ms);
+    }
     settle?.(value);
   }
   function drop() {
     epoch++;
     stale = true;
     pause();
+    rented.pause();
     relay.drop();
     for (const request of [...open.keys()]) receive({request, dropped: true});
   }
@@ -197,10 +203,15 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     landed = true;
     draw();
     again(0);
+    rented.wake();
   }
   function show() {
     mine = true;
     workspace.showRental(name());
+  }
+  // A read that nobody pressed for: it waits for the one under way and takes no button away.
+  function background(act) {
+    if (!busy) loop = loop.then(act).then(draw);
   }
   function pause() {
     clearTimeout(timer);
@@ -297,7 +308,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   };
   const waitsFor = ['rate_limited', 'ceiling_exceeded', 'open_deposit_limit'];
   const waits = got => got.phase === 'rate_limited' || waitsFor.includes(refusalOf(got));
-  function kind(got) {
+  function kind(got, phase = status.phase) {
     const refusal = refusalOf(got);
     if (refusal === 'sold_out') return 'sold_out';
     if (['suspended', 'account_unavailable'].includes(refusal)) return 'blocked';
@@ -321,13 +332,13 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     if (got.phase === 'first_contact') {
       return ['host-introduction-expired', 'host-certificate-refused'].includes(got.status?.refused) ? 'identity' : 'contact';
     }
-    if (got.phase === 'unknown' || (got.unknown && status.phase === 'unknown')) return 'unknown';
+    if (got.phase === 'unknown' || (got.unknown && phase === 'unknown')) return 'unknown';
     // After its wait a refused order is still an order, and no payment request.
-    if (got.unknown || got.retry_at_ms && !got.phase) return got.retry_at_ms > Date.now() || got.retry_at_ms && status.phase === 'refused' ? 'rate_limited' : 'invoice_missing';
+    if (got.unknown || got.retry_at_ms && !got.phase) return got.retry_at_ms > Date.now() || got.retry_at_ms && phase === 'refused' ? 'rate_limited' : 'invoice_missing';
     return {no_network: 'silent', operation: 'ordered', machine: 'ordered', terms_changed: 'terms', activation_minimum_changed: 'terms',
       relay_changed: 'relay_changed', order_disposed: 'relay_changed', not_activated: 'minimum'}[got.phase] ?? got.phase ?? 'silent';
   }
-  const retryAt = got => got.retry_at_ms ?? (got.refused?.observed_at_ms ?? Date.now()) + (Object.values(reasonOf(got) ?? {})[0]?.retry_after_ms ?? 60000);
+  const retryAt = got => got.retry_at_ms ?? got.machine?.retry_at_ms ?? (got.refused?.observed_at_ms ?? Date.now()) + (Object.values(reasonOf(got) ?? {})[0]?.retry_after_ms ?? 60000);
 
   // The sizes that can be bought now, cheapest first.
   async function load() {
@@ -518,6 +529,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     id('tau-step-machine-fold').open = false;
     if (workspace.view() !== 'rent-server') workspace.browseRentals();
   }
+  const rentedView = () => ['machine-detail', 'rented-server'].includes(workspace.view());
   const reopening = ['recovery_unanswered', 'recovery_replaced'];
   async function openBalance(field, problem) {
     const recovery = field.value.trim();
@@ -533,7 +545,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         : 'The provider did not answer. Try again.'};
       if (reopening.includes(got.phase)) {
         if (workspace.view() === 'rent-server') missing = got;
-        else answer = got;
+        else if (!rentedView()) answer = got;
       }
       return;
     }
@@ -543,7 +555,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     answer = missing = undefined;
     listed = false;
     if (!await readStatus()) return;
-    if (isOpen()) { show(); again(0); } else await choose();
+    if (rentedView()) rented.wake();
+    else if (isOpen()) { show(); again(0); } else await choose();
   }
   const details = () => [`Provider: ${settings.name}`, `Server: ${name() ?? 'unavailable'}`,
     `Server at the provider: ${status.machines?.find(server => server.machine === name())?.vendor_id ?? answer?.operation?.machine_id ?? 'unavailable'}`,
@@ -561,6 +574,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     build();
     for (const field of slot.querySelectorAll('input')) {
       if (typed.has(field.id)) field[field.type === 'checkbox' ? 'checked' : 'value'] = typed.get(field.id);
+      if (field.checked) field.dispatchEvent(new Event('change'));
     }
     if (focused && !busy) focusHeading(slot);
   }
@@ -594,11 +608,12 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   }
 
   // What stopped, in one sentence, and the one next step.
-  function trouble(got) {
-    const again = act => () => (act ?? retry ?? (workspace.view() === 'rent-server' ? load : go))();
+  const trouble = (got, act) => scenes(got, act ?? go, !act);
+  function scenes(got, go, own) {
+    const again = act => () => ((own && (act ?? retry ?? (workspace.view() === 'rent-server' ? load : undefined))) || go)();
     const other = ['Choose another server', choose];
     const {approval} = status;
-    switch (kind(got)) {
+    switch (kind(got, own ? status.phase : '')) {
       case 'sold_out': return {title: 'This size has just sold out', text: [`Nothing was bought. ${kept()}`], main: other,
         more: got.phase === 'failed' ? [['Try this size again', reapprove]] : [['Try this size again', () => go({retry_sold_out: true})]]};
       case 'not_on_sale': return {title: 'This size is not for sale right now', text: [`Nothing was bought. ${kept()}`], main: other,
@@ -616,7 +631,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         main: ['Get a new invoice', () => go({another_deposit: true})], more: [['Check again', () => go()]]};
       case 'invoice_missing': return {title: 'No answer from the provider', text: ['You have no invoice yet, so there is nothing to pay.'],
         main: ['Ask for an invoice again', () => go({another_deposit: true})]};
-      case 'invoice_large': return {title: 'You need a smaller invoice now', text: [`The open invoice is for ${sats(got.deposit.requested_sats)} sats, but this order needs less. If you already paid it, wait: it goes into your balance.`],
+      case 'invoice_large': return {title: 'You need a smaller invoice now', text: [`The open invoice is for ${sats(got.deposit.requested_sats)} sats, but less is needed now. If you already paid it, wait: it goes into your balance.`],
         main: ['Get a smaller invoice', () => go({another_deposit: true})], more: [['Check again', () => go()]]};
       case 'unknown': return {title: 'We do not know yet if your order arrived', text: ['Farseed is asking the provider. It will not order a second time by itself. Your payment is in your balance or in this server.'],
         hint: `Last asked at ${clock(Date.now())}`, more: [['Look at other servers', choose]]};
@@ -642,7 +657,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
           open_deposit_limit: 'You have too many open invoices'}[kind(got)];
         const early = at > Date.now();
         // A refused payment request stays refused until the person asks for a new one.
-        const newInvoice = kind(got) === 'open_deposit_limit' || !retry && got.phase !== 'rate_limited' && (activating || status.phase === 'funding');
+        const newInvoice = kind(got) === 'open_deposit_limit' || own && !retry && got.phase !== 'rate_limited' && (activating || status.phase === 'funding');
         clearTimeout(wake);
         if (early) wake = setTimeout(draw, Math.min(at - Date.now() + 200, 0x7fffffff));
         return {title: text, text: [early ? `You can try again from ${clock(at)}.` : 'You can try again now.'], main: ['Try again', again(newInvoice ? () => go({another_deposit: true}) : undefined)], off: early};
@@ -656,7 +671,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         ...(got.invoice_issued === false ? [] : ['An invoice may still be open. Do not pay it any more.'])], invitation: 'm16-again',
         after: 'Did you pay into it? Then do not open a new one. Use its recovery code.', recovery: 'm16-closed'};
       case 'identity': return {title: 'Farseed did not connect to this server',
-        text: [`It did not prove in time that it is the server you ordered. Write to the provider: ${settings.contact}.`], copy: true};
+        text: [`It did not prove in time that it is the server you ordered. Delete it and order again. If this stays, write to the provider: ${settings.contact}.`],
+        main: ['Delete this server', () => rented.giveUp(name())], copy: true};
       case 'pinned': return {title: 'Your server is not saved yet', text: ['The connection worked, but this browser has not saved the server. Try again. If this stays, write to the provider.'],
         main: ['Try again', () => go()], copy: true};
       case 'gone': return {title: 'This server is gone', text: ['The provider deleted it.'], main: ['Choose a new server', choose]};
@@ -969,6 +985,11 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     return title;
   }
 
+  // The page of a server that is paid from the balance.
+  const rented = createRented({ask, background, readStatus, el, button, copyButton, paint, slots, workspace, showInvoice, kind, trouble, drawTrouble,
+    quiet: () => Math.max(0, quiet - Date.now()), said: () => note,
+    settings: () => settings, vault: () => ({ready, report, status}), sats, bytes, clock});
+
   const payTitle = 'Pay for your server';
   function draw() {
     if (!settings) return;
@@ -1005,6 +1026,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     }
     relayField(screen === 'review');
     if (id('rent-pay-title').textContent !== title) id('rent-pay-title').textContent = title;
+    rented.draw();
     for (const node of document.querySelectorAll('[data-rental-part] button')) if ('off' in node.dataset) node.disabled = busy || node.dataset.off === 'yes';
     holdChanged();
     // The one trace for a person without a code: a field in the fold that is there today.
@@ -1040,6 +1062,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       add('order', 'prepend', 'm4-purchase-controls');
       slots.order.setAttribute('aria-live', 'polite');
       add('look', 'after', 'm4-purchase-controls');
+      add('server', 'after', 'm2-machine-summary');
+      add('job', 'after', 'rented-server-title');
       add('fold', 'after', id('tau-step-machine-fold').querySelector('summary'));
       // A choice in the other provider's list ends the one made here.
       id('tau-provider-offer').addEventListener('input', () => { if (ready) draw(); });
@@ -1066,6 +1090,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         note = '';
         for (const slot of Object.values(slots)) { slot.hidden = true; slot.replaceChildren(); }
         painted.clear();
+        rented.forget();
       }
       ready = now || (ready && store.state === 'unlocked');
       if (settings && now && stale && !document.hidden) {
@@ -1077,6 +1102,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     drop,
     receive,
     holdChanged,
+    label: name => rented.label(name),
     // Whether the renting screens show this provider's order now, the server of an open one, and whether
     // renting leads back to it: not after a choice to look for another server.
     active: () => mine,

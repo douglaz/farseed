@@ -1,0 +1,411 @@
+// A server that is paid from a prepaid balance: until when it is paid, more time, and its deletion.
+// The worker decides whether anything is sent, and never sends an open request twice.
+const MORE_SECONDS = 30 * 86400;
+const RENTED_PACE = {moving: 5000, open: 15000, paying: 15000};
+
+export function createRented({ask, background, readStatus, el, button: pressed, copyButton, paint, slots, workspace, showInvoice, kind: kindOf, trouble, drawTrouble, quiet, said,
+  settings, vault, sats, bytes, clock}) {
+  // What the provider said last about each server, and when it was read.
+  const seen = new Map();
+  let machine;
+  // The screen beside the server's page: more time, or the deletion.
+  let job;
+  // The price of more time as it is shown, and the last answer about its payment.
+  let price;
+  let paid;
+  let note = '';
+  // The server whose open command held more time back.
+  let held;
+  let timer;
+
+  const kind = answer => kindOf(answer, '');
+  const button = (parent, text, act, more) => pressed(parent, text, () => { note = ''; return act(); }, more);
+  const got = () => seen.get(machine);
+  const vendorId = name => vault().status.machines?.find(server => server.machine === name)?.vendor_id ?? seen.get(name)?.machine?.id;
+  const holds = name => vault().report.sessions?.some(session => session.session_state !== 'ended' && session.bound_set?.includes(name));
+  const bought = name => Boolean(vault().report.setup?.some(row => row.entry?.vendor === 'provisiond' && row.entry.machine === name));
+  // The weaker modes that stand on a server. Both approvals name them again.
+  const modes = view => (view?.standing_modes ?? []).map(({mode}) => mode);
+  const stillTrue = () => (got()?.standing_modes ?? []).map(({label}) => `Still true for this server: ${label.toLowerCase()}.`);
+  // More time that is approved and not sent. A mode that stands since then asks for a new approval.
+  const approved = view => view.extension?.phase === 'extension_approved' && String(view.extension.approval?.modes ?? '') === String(modes(view));
+  const graceEnd = view => Date.parse(view?.machine?.grace?.ends_at);
+  const until = view => Date.parse(view?.machine?.runway_until);
+  const day = text => Number.isFinite(Date.parse(text)) ? clock(Date.parse(text)) : 'not known';
+
+  // ---- What is under way at the provider, one word for each screen.
+  function state(view) {
+    if (!view) return undefined;
+    if (view.phase === 'gone') return 'gone';
+    const {deletion, extension} = view;
+    if (view.phase === 'deletion_accepted') return 'deleting';
+    if (['deletion_unknown', 'deletion_not_found', 'deletion_failed', 'delete_refused'].includes(deletion?.phase)) return deletion.phase;
+    if (extension?.waiting_for_commands && held === machine) return 'command';
+    if (['extension_open', 'extension_reviving', 'extension_revival_failed'].includes(extension?.phase)) return extension.phase;
+    if (['creating', 'running', 'stopped', 'failed'].includes(view.phase)) return view.machine.grace ? 'grace' : view.phase;
+    return 'silent';
+  }
+  // What is moving is read again by itself, and a server that is kept for a short time once at its end.
+  const pace = view => ['deleting', 'extension_reviving', 'creating'].includes(state(view)) ? RENTED_PACE.moving
+    : state(view) === 'deletion_unknown' ? RENTED_PACE.open : graceEnd(view) > Date.now() ? Math.min(graceEnd(view) - Date.now() + 1000, 0x7fffffff) : undefined;
+
+  // One line for a server that cannot be worked on now. Its page then shows nothing but the rental.
+  const label = name => ({gone: ['Deleted', ''], deleting: ['Being deleted', ''], deletion_unknown: ['Deletion not confirmed', 'warn'], deletion_not_found: ['Deletion not confirmed', 'warn'],
+    grace: ['Paid time is over', 'warn'], extension_reviving: ['Switching on', 'rec'], extension_revival_failed: ['Switched off', 'warn'], stopped: ['Switched off', 'warn']})[state(seen.get(name))];
+
+  function pause() {
+    clearTimeout(timer);
+    timer = undefined;
+  }
+  function again(wait, act) {
+    pause();
+    if (wait !== undefined) timer = setTimeout(() => { timer = undefined; if (showing()) background(act); }, Math.max(wait, quiet()));
+  }
+  // A read by itself, not before the time that the provider asked us to wait for.
+  const soon = act => (quiet() ? again(0, act) : background(act));
+  const showing = () => machine !== undefined && ['machine-detail', 'rented-server'].includes(workspace.view());
+
+  async function read() {
+    pause();
+    const name = machine, view = await ask('machine_status', {machine: name});
+    if (view.dropped) return;
+    // What was read stays on the screen while the provider wants fewer questions.
+    if (view.phase === 'rate_limited' && !['silent', undefined].includes(state(seen.get(name)))) return again(0, read);
+    seen.set(name, view.error ? {phase: 'silent'} : view);
+    if (view.phase === 'gone') await readStatus();
+    if (name === machine) again(pace(got()), read);
+  }
+  // Each server once after the vault opens, so that Home can say that a paid time is over.
+  async function readAll() {
+    for (const server of vault().status.machines ?? []) {
+      if (quiet()) return;
+      if (seen.has(server.machine)) continue;
+      const view = await ask('machine_status', {machine: server.machine});
+      if (view.dropped) return;
+      if (!view.error) seen.set(server.machine, view);
+    }
+  }
+
+  // ---- More time.
+  async function open(what, least) {
+    job = what;
+    paid = price = undefined;
+    workspace.showRented(machine, 'rented-server');
+    if (!got()) await read();
+    if (what === 'time') await quote(least);
+  }
+  // The price of a new purchase of the same size, which the provider asks for more time too.
+  async function quote(least = 0) {
+    price = undefined;
+    const {offer} = got() ?? {};
+    if (!offer) return;
+    const list = await ask('read', {request: {read: 'offers', provider: settings().account}});
+    if (list.dropped) return;
+    const now = list.offers?.find(item => item.id === offer.id && item.regions.includes(got().machine.region)) ?? offer;
+    const answer = await ask('quote', {offer: now, runway_seconds: MORE_SECONDS, headroom_sats: settings().headroom});
+    if (answer.dropped) return;
+    const balance = await ask('read', {request: {read: 'balance'}});
+    if (balance.dropped) return;
+    // Nobody pays into a balance that is closed or opened elsewhere.
+    if (['closed', 'credential_rejected'].includes(balance.phase)) { paid = balance; return; }
+    price = Number.isSafeInteger(answer.maximum_sats) ? {total: Math.max(answer.maximum_sats, least), balance: balance.available_sats} : {};
+  }
+  async function approve(limit = price.total) {
+    const answer = await ask('approve_extension', {approval: {machine, vendor_id: vendorId(machine), additional_seconds: MORE_SECONDS,
+      max_commitment_sats: limit, acknowledge_extension: true, modes: modes(got())}});
+    if (answer.dropped) return;
+    held = answer.phase === 'extension_waiting_for_command' ? machine : undefined;
+    if (answer.phase !== 'extension_approved') {
+      if (answer.error) note = 'Nothing was approved. Look at the server again before you press once more.';
+      return back(answer);
+    }
+    await pay();
+  }
+  // One step of the payment. The worker sends the request for more time once, when the balance covers it.
+  async function pay(extra = {}) {
+    pause();
+    const answer = await ask('advance_extension', {machine, ...extra});
+    if (answer.dropped) return;
+    if (answer.phase === 'rate_limited' && paid && kind(paid) === 'paying') return again(RENTED_PACE.paying, pay);
+    if (answer.phase === 'extension_waiting_for_command') held = machine;
+    if (answer.phase?.startsWith('extension_') && !['extension_needs_funding', 'extension_needs_fresh_read'].includes(answer.phase) || answer.phase === 'lost') return back(answer);
+    paid = answer;
+    again(kind(answer) === 'paying' ? RENTED_PACE.paying : undefined, pay);
+  }
+  // Back on the server's page with what the provider says now.
+  async function back(answer) {
+    job = paid = undefined;
+    if (answer?.phase === 'extension_refused') return refused(answer);
+    if (answer?.phase === 'extension_accepted') note = 'The provider confirmed the added time.';
+    workspace.showRented(machine, 'machine-detail');
+    await read();
+  }
+  async function refused(answer) {
+    const reason = answer.answer.refused.reason;
+    if (reason.cap_too_low || reason.insufficient_balance) {
+      await open('time', reason.cap_too_low?.required_sats);
+      note = reason.cap_too_low ? 'The price changed. Nothing was added yet. Check it again.' : 'Your balance was not enough. Nothing was added yet.';
+      return;
+    }
+    job = 'time';
+    paid = {refused: answer.answer.refused, retry_at_ms: answer.retry_at_ms, limit: answer.approval?.max_commitment_sats};
+  }
+  async function settle(continuation) {
+    const done = await ask('dispose_extension', {machine, key: got().extension.extension_key, continuation});
+    if (!done.dropped) await read();
+  }
+
+  // ---- Deletion.
+  async function remove() {
+    const saved = vault().report.poc_targets?.some(server => server.machine === machine);
+    const answer = await ask('delete', {approval: {machine, vendor_id: vendorId(machine), acknowledge_destruction: true, abandon_unfinished: !saved,
+      modes: modes(got())}});
+    if (answer.dropped) return;
+    if (answer.error) note = 'Nothing was deleted. Look at the server again before you press once more.';
+    await back();
+  }
+  async function removeAgain() {
+    const {phase, key} = got().deletion;
+    if (phase === 'deletion_not_found') {
+      const done = await ask('dispose_delete', {machine, key});
+      if (done.dropped) return;
+      if (done.error) return read();
+    }
+    await open('delete');
+  }
+
+  // ---- Drawing.
+  const ended = {customer: 'You deleted it.', runway_over: 'Its paid time was over, and the provider deleted it with its disk.',
+    traffic_limit: 'It sent more than its monthly limit, so the provider deleted it.', rate_outage: 'The provider had no bitcoin price for too long and deleted it.'};
+  const money = view => Number.isSafeInteger(view.balance?.available_sats) ? `${sats(view.balance.available_sats)} sats` : 'not known now';
+  function facts(box, rows) {
+    const list = el(box, 'dl');
+    for (const [term, value] of rows) { el(list, 'dt', term); el(list, 'dd', value); }
+  }
+  function pill(box, text, tone) {
+    el(el(box, 'p'), 'span', text, 'pill').dataset.tone = tone;
+  }
+  // The server at the provider: its state, or the one thing that waits for the person.
+  function drawState(parent, view) {
+    const word = state(view), {machine: server = {}, extension, deletion} = view;
+    const box = el(parent, 'section', '', word === 'grace' ? 'step needs-care' : 'step');
+    const scene = (title, ...lines) => { el(box, 'h2', title); for (const line of lines) el(box, 'p', line); };
+    const giveUp = () => {
+      const fold = el(parent, 'details');
+      el(fold, 'summary', 'Give up this server');
+      button(fold, 'Delete server', () => open('delete'), {name: 'danger'});
+    };
+    switch (word) {
+      case 'gone':
+        scene('This server is gone', ended[server.end_reason] ?? 'The provider ended it. It gave no reason we know.', `Your balance: ${money(view)}.`);
+        button(box, 'Choose a new server', () => workspace.browseRentals(), {name: 'primary'});
+        return;
+      case 'deleting':
+        scene('The server is being deleted', 'Farseed does not connect to it any more. What you paid for and did not use goes back into your balance.');
+        return;
+      case 'deletion_unknown':
+        scene('We do not know yet if your deletion arrived', 'Farseed is asking the provider. It will not delete twice by itself, and it does not connect to the server meanwhile.');
+        button(box, 'Check again', read);
+        return;
+      case 'deletion_not_found':
+        scene('The provider shows no deletion from you', `Farseed looked through all your requests there at ${clock(deletion.observed_at_ms)}. The server may still run and cost money.`,
+          'You can delete it again. If the first request still turns up, it deletes the same server.');
+        button(box, 'Delete it again', removeAgain);
+        button(box, 'Keep checking', read);
+        return;
+      case 'deletion_failed': case 'delete_refused':
+        scene('The provider did not delete the server', 'It may still run and cost money.');
+        button(box, 'Delete it again', removeAgain);
+        copyButton(box, 'Copy details for the provider', details);
+        return;
+      case 'command':
+        scene('A command on this server has no result yet', 'Time can be added when that command is settled: wait for its result, or say in the work session how it ended.');
+        button(box, 'Open work session', () => workspace.showRented(machine, 'installing'));
+        button(box, 'Look again', read);
+        return;
+      case 'extension_open': {
+        const {before, observed} = extension;
+        scene('We do not know yet if the time was added', 'The provider’s answer was lost. Compare the two dates, then say how it ended.');
+        facts(box, [['Paid until, before', `${day(before.runway_until)}, read ${clock(before.observed_at_ms)}`],
+          ['Paid until, now', observed ? `${day(observed.runway_until)}, read ${clock(observed.observed_at_ms)}` : 'not known now']]);
+        el(box, 'p', 'The date also moves a little with the bitcoin price.', 'hint');
+        button(box, 'Count it as done', () => settle('as_if_done'));
+        button(box, 'Count it as not done', () => settle('as_if_not_done'));
+        button(box, 'Look again', read);
+        el(box, 'p', 'If you count it as not done and add time again, the time may be added, and paid, twice.');
+        return;
+      }
+      case 'extension_reviving':
+        scene('Switching your server on', 'The time is added. It counts from the moment the server runs.');
+        return;
+      case 'extension_revival_failed':
+        scene('The server could not be switched on', `Nothing was charged. It is still kept until ${day(server.grace?.ends_at)}.`);
+        button(box, 'Try again', () => open('time'));
+        giveUp();
+        return;
+      case 'silent': {
+        if (view.phase === 'unknown') {
+          scene('The provider does not show this server now', `It may be gone. If this stays, write to the provider: ${settings().contact}.`);
+          button(box, 'Look again', read);
+          copyButton(box, 'Copy details for the provider', details);
+          return;
+        }
+        const why = trouble(view.machine ?? view, read) ?? trouble({phase: 'no_network'}, read);
+        box.remove();
+        drawTrouble(parent, why, false);
+        return;
+      }
+    }
+    if (view.account_suspended) el(box, 'p', `The provider has blocked your balance. Farseed cannot change this. Write to the provider: ${settings().contact}.`);
+    const end = graceEnd(view), late = end <= Date.now();
+    if (word === 'grace') {
+      pill(box, 'Switched off', 'warn');
+      el(box, 'h2', late ? 'Its time is over' : end ? `Kept until ${clock(end)}` : 'Kept for a short time');
+      if (late) el(box, 'p', 'The provider deletes the server and its disk now.');
+      else {
+        el(box, 'p', 'The paid time is over. Add time before then, and the same server comes back with everything on it. After that, the server and its disk are deleted.');
+        el(box, 'p', 'If your payment arrives too late, it stays in your balance, but this server and its disk are gone.');
+      }
+    } else {
+      pill(box, {running: 'Running', creating: 'Starting', stopped: 'Switched off', failed: 'Fault at the provider'}[word], word === 'running' ? 'ok' : 'warn');
+      if (note) el(box, 'p', note).setAttribute('role', 'status');
+      const {traffic} = server;
+      facts(box, [['Paid until about', day(server.runway_until)], ['Balance', money(view)],
+        ...(Number.isSafeInteger(traffic?.used_bytes) ? [['Sent this month', `${bytes(traffic.used_bytes)}${traffic.limit_bytes ? ` of ${bytes(traffic.limit_bytes)}` : ''}${traffic.observed_at ? `, read ${day(traffic.observed_at)}` : ''}`]] : [])]);
+      el(box, 'p', 'The date moves a little with the bitcoin price.', 'hint');
+    }
+    if (approved(view) && !late) {
+      el(box, 'p', 'You approved more time. It is not added yet.');
+      button(box, 'Go on with adding time', () => { job = 'time'; paid = price = undefined; workspace.showRented(machine, 'rented-server'); return pay(); }, {name: 'primary'});
+    } else if (word === 'grace' && !late && end) button(box, 'Add time and switch it on', () => open('time'), {name: 'primary'});
+    else if (['running', 'stopped'].includes(word)) button(box, 'Add time', () => open('time'));
+    if (word !== 'creating') giveUp();
+  }
+  const details = () => [`Provider: ${settings().name}`, `Server: ${machine}`, `Server at the provider: ${vendorId(machine) ?? 'unavailable'}`,
+    `Request: ${got()?.deletion?.operation?.id ?? got()?.extension?.extension_key ?? 'unavailable'}`, `Time: ${new Date().toISOString()}`].join('\n');
+
+  function drawTime(parent) {
+    if (note) el(parent, 'p', note).setAttribute('role', 'status');
+    if (graceEnd(got()) <= Date.now()) {
+      const box = el(parent, 'section', '', 'step');
+      el(box, 'h2', 'It is too late to add time');
+      el(box, 'p', 'The provider deletes the server and its disk now. If you still have an invoice for it, do not pay it.');
+      button(box, 'Look at the server', () => back());
+      return;
+    }
+    const invoice = paid && kind(paid) === 'paying' && paid.deposit.lightning.invoice;
+    if (invoice) {
+      const box = el(parent, 'section', '', 'step'), {deposit} = paid;
+      el(box, 'p', `${sats(deposit.requested_sats)} sats`, 'pay-amount');
+      el(box, 'p', `Into your balance at ${settings().name}`, 'pay-meta');
+      showInvoice(box, invoice, Date.parse(deposit.expires_at) / 1000, deposit.requested_sats);
+      el(parent, 'p', 'When the payment arrives, Farseed adds the time by itself. You can close this page. Open this server again to go on.');
+      el(parent, 'p', 'Money in the balance is never paid out. It pays for servers here.', 'hint');
+      return;
+    }
+    if (paid?.phase === 'extension_needs_funding') {
+      const box = el(parent, 'section', '', 'step');
+      el(box, 'h2', 'A part is still missing');
+      el(box, 'p', `Your payment is in your balance, and ${sats(paid.deposit_sats)} sats more are needed.`);
+      button(el(parent, 'div', '', 'sticky-cta'), 'Pay the rest', () => pay({another_deposit: true}), {name: 'primary'});
+      return;
+    }
+    const reason = paid?.refused?.reason;
+    if (reason && ['silent', 'rejected'].includes(kind(paid))) {
+      return drawTrouble(parent, {title: 'The provider does not add time to this server now', text: ['Nothing was charged. If this stays, write to the provider.'], main: ['Look at the server', () => back()]}, true);
+    }
+    // A refusal ends its approval. After one that only asks to wait, one press approves the same again.
+    // A refused payment request stays refused until the person asks for a new one.
+    const step = paid?.limit ? () => (reason.rate_limited ? approve(paid.limit) : open('time'))
+      : reason || paid?.retry_at_ms && !paid.phase ? () => pay({another_deposit: true}) : pay;
+    const scene = paid && (trouble(paid, step) ?? (kind(paid) === 'paying' ? undefined : trouble({phase: 'no_network'}, step)));
+    if (scene && reason?.rate_limited && paid.limit) {
+      scene.text.push(`Nothing was added yet. “Try again” approves 30 more days for at most ${sats(paid.limit)} sats.`, ...stillTrue());
+    }
+    if (scene) return drawTrouble(parent, scene, true);
+    if (paid || !price) { el(parent, 'p', 'Asking the provider…', 'step').setAttribute('role', 'status'); return; }
+    if (!price.total) return drawTrouble(parent, trouble({phase: 'no_network'}, quote), true);
+    const box = el(parent, 'section', '', 'step'), covered = price.balance >= price.total;
+    facts(box, [['Price', `At most ${sats(price.total)} sats. ${!Number.isSafeInteger(price.balance) ? 'Your balance is not known now.' : `Your balance has ${sats(price.balance)} sats${covered ? ', so there is nothing to pay now' : '. You pay only what is missing'}.`}`]]);
+    el(box, 'p', covered ? 'Farseed adds the time when you approve.' : 'When the payment arrives, Farseed adds the time by itself.');
+    el(box, 'p', 'What is left over stays in your balance. The balance is never paid out.');
+    if (graceEnd(got())) el(box, 'p', 'The time counts from the moment the server runs.');
+    for (const line of stillTrue()) el(box, 'p', line);
+    button(el(parent, 'div', '', 'sticky-cta'), covered ? 'Approve' : 'Approve and pay', approve, {name: 'primary'});
+  }
+
+  function drawDelete(parent) {
+    if (note) el(parent, 'p', note).setAttribute('role', 'status');
+    const view = got() ?? {}, address = view.machine?.public_ips?.[0] ?? vault().report.poc_targets?.find(server => server.machine === machine)?.host;
+    const box = el(parent, 'section', '', 'step');
+    if (holds(machine)) {
+      el(box, 'h2', 'A work session is open on this server');
+      el(box, 'p', 'End the session first. Then come back here.');
+      button(box, 'Open the server', () => workspace.showRented(machine, 'machine-detail'));
+      return;
+    }
+    el(box, 'p', 'The server and everything on it are deleted now. Nobody can bring them back.');
+    el(box, 'p', 'What you paid for and did not use goes back into your balance. It is not paid out.');
+    if (vendorId(machine)) el(box, 'p', `The server’s ID at ${settings().name}: ${vendorId(machine)}`);
+    // A restored vault does not see a session that another device still runs.
+    if (vault().report.restored) el(box, 'p', 'If another phone is still working on this server, that work is lost too.');
+    for (const line of stillTrue()) el(box, 'p', line);
+    const label = el(box, 'label'), agreed = el(label, 'input');
+    agreed.type = 'checkbox';
+    agreed.id = 'm16-delete';
+    label.append(`Delete ${machine}${address ? ` at ${address}` : ''} with everything on it.`);
+    const act = button(box, 'Delete server', remove, {name: 'danger', off: !agreed.checked});
+    agreed.addEventListener('change', () => {
+      act.dataset.off = agreed.checked ? '' : 'yes';
+      act.disabled = !agreed.checked;
+    });
+  }
+
+  function draw() {
+    const {ready} = vault(), view = workspace.view();
+    const name = ready && ['machine-detail', 'rented-server'].includes(view) ? workspace.selectedMachine() : undefined;
+    if (name !== machine || view === 'machine-detail' && job) {
+      const entered = name !== machine;
+      if (entered) note = '';
+      machine = name;
+      job = paid = price = undefined;
+      pause();
+      // What was read before is shown until the provider answers again.
+      if (seen.has(name)) entered ? soon(read) : again(pace(got()), read);
+    }
+    const mine = name !== undefined && bought(name);
+    document.body.dataset.rented = mine && label(name) ? 'only' : '';
+    slots.server.hidden = !mine || view !== 'machine-detail';
+    slots.job.hidden = !mine || view !== 'rented-server' || !job;
+    for (const slot of [slots.server, slots.job]) if (slot.hidden) paint(slot, [], () => {});
+    if (!slots.server.hidden) {
+      paint(slots.server, [got(), note, said(), graceEnd(got()) <= Date.now()], () => {
+        if (got()) drawState(slots.server, got());
+        else el(slots.server, 'p', 'Asking the provider…', 'step').setAttribute('role', 'status');
+      });
+      if (!got() && vault().status.phase && timer === undefined) soon(read);
+    }
+    const title = document.getElementById('rented-server-title');
+    if (!slots.job.hidden) {
+      const text = job === 'delete' ? `Delete ${machine}?` : paid && kind(paid) === 'paying' ? 'Pay for 30 more days' : 'Add 30 days';
+      if (title.textContent !== text) title.textContent = text;
+      paint(slots.job, [job, price, paid, note, said(), got()?.standing_modes, holds(machine)], () => (job === 'delete' ? drawDelete : drawTime)(slots.job));
+    }
+  }
+
+  return {
+    draw, pause,
+    // The page is back in front, or the vault has just opened.
+    wake() {
+      if (showing()) soon(job === 'time' && paid ? pay : read);
+      else background(readAll);
+    },
+    forget() { pause(); seen.clear(); machine = job = price = paid = held = undefined; note = ''; },
+    // A server that did not prove itself is given up from its order.
+    giveUp(name) {
+      machine = name;
+      return open('delete');
+    },
+    label,
+  };
+}

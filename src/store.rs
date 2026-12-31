@@ -3728,7 +3728,17 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
             let buying = store.procurement.as_ref().map(|p| p.machine.as_str());
             store.dispatch.setup_report(
                 |machine| store.earlier_session_count(machine),
-                |machine| crowded && !in_use.contains(machine) && buying != Some(machine),
+                // The page of a server of a prepaid balance starts from its vendor.
+                |machine| {
+                    crowded
+                        && !in_use.contains(machine)
+                        && buying != Some(machine)
+                        && store.dispatch.approved_entries[machine]
+                            .approved
+                            .entry
+                            .vendor
+                            != "provisiond"
+                },
             )
         };
         let signature_refusals = store.signature_refusals();

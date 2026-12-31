@@ -12,7 +12,7 @@ export function rentalKit({q, check, message, posted, settled, base, send, scree
     currency: 'EUR', recurring_price: {amount_sats: cpus * 5000, period: 'month'}, setup_fee_sats: 0, first_unit_sats: 10, billing_unit_seconds: 3600, min_runway_seconds: 3600,
     traffic_bound: {limit_bytes: 20e12}, sold_out: false, size: {cpus, cpus_shared: true, memory_gb, disk_gb}, ...more});
   const invoice = (more = {}) => ({phase: 'funding', approved_deposit_sats: 11000, deposit: {id: 'd1', requested_sats: 11000, credited_sats: 0, expired: false, gate: null,
-    expires_at: new Date(Date.now() + 1800000).toISOString(), lightning: {invoice: 'lnbc110u1synthetic', cancelled: false}, ...more}});
+    expires_at: new Date(Date.now() + 1800000).toISOString(), lightning: {invoice: `lnbc${(more.requested_sats ?? 11000) * 10}n1synthetic`, cancelled: false}, ...more}});
   const endpoint = {machine: 'server-1', relay: 'wss://relay.example/', profile: 'paid-v2', host: '192.0.2.10', port: 22, user: 'root', pin: ''};
   const world = {
     offers: [offer('large', 4, 8, 80), offer('small', 2, 4, 40)],
@@ -34,6 +34,20 @@ export function rentalKit({q, check, message, posted, settled, base, send, scree
     advance: ask => (typeof world.advance === 'function' ? world.advance(ask) : world.advance),
     activate: () => world.advance,
   };
+  // A saved server of this provider, as the worker reads it.
+  const day = 86400000, iso = at => new Date(at).toISOString();
+  const running = (more = {}, server = {}) => ({phase: server.state ?? 'running', machine: {id: 'v1', state: 'running', public_ips: ['192.0.2.10'], region: 'nbg1', committed_sats: 700,
+    runway_until: iso(Date.now() + 20 * day), grace: null, end_reason: null, traffic: {limit_bytes: 20e12, used_bytes: 1.5e12, observed_at: iso(Date.now())}, ...server},
+  machine_read_at_ms: Date.now(), balance: {available_sats: 4000}, deletion: null, extension: null, account_suspended: null, provider_halted: null,
+  offer: offer('small', 2, 4, 40), standing_modes: [], ...more});
+  Object.assign(answers, {
+    machine_status: () => (typeof world.machine === 'function' ? world.machine() : world.machine ?? running()),
+    approve_extension: ({approval}) => ({phase: 'extension_approved', extension_key: 'x1', approval}),
+    advance_extension: ask => (typeof world.more === 'function' ? world.more(ask) : world.more ?? invoice({id: 'd2', requested_sats: 7000})),
+    dispose_extension: () => { world.machine = running(); return {phase: 'extension_disposed'}; },
+    delete: () => { world.machine = running({phase: 'deletion_accepted', deletion: {phase: 'deletion_accepted'}}); return {phase: 'deletion_accepted'}; },
+    dispose_delete: () => ({phase: 'deletion_disposed', outcome: 'unknown'}),
+  });
   const asks = action => posted().map(item => item.request?.provisiond?.ask).filter(ask => ask && (!action || ask.action === action));
   let read = 0;
   // Answers everything the page asks, until it is quiet.
@@ -58,7 +72,8 @@ export function rentalKit({q, check, message, posted, settled, base, send, scree
       if (visible(node)) check((node.labels?.[0] ?? node).textContent.trim() && node.tabIndex === 0, `a nameless control: ${node.outerHTML}`);
     }
   };
-  const report = (more = {}) => ({...base(), provider_configuration: {recorded: true, paid_relay: 'wss://relay.example/', paid_relay_index: 0}, setup: [], ...more});
+  let last;
+  const report = (more = {}) => (last = {...base(), provider_configuration: {recorded: true, paid_relay: 'wss://relay.example/', paid_relay_index: 0}, setup: [], ...more});
   // The settings have arrived, and the vault opens.
   const open = async (more = {}) => {
     await settled();
@@ -75,7 +90,7 @@ export function rentalKit({q, check, message, posted, settled, base, send, scree
   };
   const account = (more = {}) => { world.status = {...world.status, phase: 'enrolled', account: true, recovery_confirmed: true, ...more}; };
   const seen = () => q('main').innerText;
-  const says = (text, label) => check(seen().includes(text), `${label ?? screen()}: “${text}” is missing in: ${seen()}`);
+  const says = (text, label) => check(seen().includes(text), `${label ?? screen()}: “${text}” is missing in: ${seen().replace(/\n+/g, ' | ')}`);
   const cards = () => [...document.querySelectorAll('[data-rental-card]')].filter(visible);
   const press = async text => {
     const button = [...document.querySelectorAll('button')].find(node => visible(node) && node.textContent === text);
@@ -108,7 +123,27 @@ export function rentalKit({q, check, message, posted, settled, base, send, scree
     Object.defineProperty(document, 'visibilityState', {configurable: true, value: hidden ? 'hidden' : 'visible'});
     document.dispatchEvent(new Event('visibilitychange'));
   };
-  return {offer, invoice, endpoint, world, asks, serve, report, open, later, account, seen, says, cards, press, tick, orderSmall, hide, comeBack};
+  const setup = [{entry: {machine: 'server-1', vendor: 'provisiond', product: 'small', region: 'nbg1', cost: {amount: 10000, unit: 'sat', period: {billing: {count: 1, interval: 'month'}}}},
+    family: 'f', index: 0, class: 'multi-tenant', class_provenance: 'harness_default'}];
+  const owned = more => {
+    world.balance = {available_sats: 4000};
+    account({phase: 'first_contact', machines: [{machine: 'server-1', vendor_id: 'v1'}], last_invoice: {id: 'd1', requested_sats: 11000, credited_sats: 11000}});
+    return {setup, poc_targets: [{...endpoint, pin: 'SHA256:' + 'A'.repeat(43),
+      latest_work: {verdict: 'Delivered (user-tested).'}}], ...more};
+  };
+  // Opens the server's page anew: the provider is read again.
+  const openServer = async view => {
+    world.machine = view;
+    hide(true);
+    hide(false);
+    send(last);
+    await serve();
+    if (document.body.dataset.screen !== 'machine-detail') workspace.showServer('server-1');
+    await serve();
+    // With an open session the server opens on its work.
+    if (document.body.dataset.screen === 'installing') { q('#m4-back').click(); await serve(); }
+  };
+  return {running, owned, openServer, iso, day, offer, invoice, endpoint, world, asks, serve, report, open, later, account, seen, says, cards, press, tick, orderSmall, hide, comeBack};
 }
 
 // Without a complete set of settings the page is as it was: nothing drawn, nothing asked.
@@ -589,6 +624,206 @@ export const rentalScenarios = {
     await serve();
     says('Do not pay it any more.');
     check(!visible(q('#m16-order a[href^="lightning:"]')), 'no invoice to pay');
+  },
+
+  // The page of a rented server: until when it is paid, a paid time that is over, more time, and its end.
+  async rentalServer({q, open, tap, expect, check, asks, says, press, later, world, running, owned, openServer, iso, day, invoice, visible, shot, seen}) {
+    await open(owned());
+    expect('home', 'a vault with a rented server');
+    check(asks('machine_status').length === 1, 'each server is read once');
+    document.querySelector('[data-machine-name="server-1"]').click();
+    await openServer(running());
+    expect('machine-detail', 'the server');
+    for (const text of ['Running', '4,000 sats', '1.5 TB of 20 TB', 'The date moves a little with the bitcoin price.']) says(text);
+    check(visible(q('#m11-health')) || visible(q('#m2-machine-live')), 'the rest of the page stays');
+    await shot('D1');
+    // More time: the price first, then one approval, one invoice, and the provider's word.
+    await press('Add time');
+    expect('rented-server', 'the price');
+    says('Add 30 days');
+    says('At most 11,000 sats. Your balance has 4,000 sats. You pay only what is missing.');
+    await shot('D2');
+    await press('Approve and pay');
+    const [{approval}] = asks('approve_extension');
+    check(JSON.stringify(approval) === JSON.stringify({machine: 'server-1', vendor_id: 'v1', additional_seconds: 2592000, max_commitment_sats: 11000, acknowledge_extension: true, modes: []}), 'the approval');
+    says('7,000 sats');
+    check(window.putOff.map(({ms}) => ms).join() === '15000', 'the payment is asked about every 15 seconds');
+    await shot('D2-pay');
+    world.more = {phase: 'extension_accepted'};
+    world.machine = running({extension: {phase: 'extension_accepted'}}, {runway_until: iso(Date.now() + 50 * day)});
+    await later();
+    expect('machine-detail', 'the time is added');
+    says('The provider confirmed the added time.');
+    // A balance that covers it, and a price that rose meanwhile.
+    world.balance = {available_sats: 50000};
+    await press('Add time');
+    says('so there is nothing to pay now');
+    world.more = {phase: 'extension_refused', retry_at_ms: null, answer: {refused: {reason: {cap_too_low: {required_sats: 12500}}, observed_at_ms: Date.now()}}};
+    await press('Approve');
+    says('The price changed. Nothing was added yet.');
+    says('At most 12,500 sats');
+    // A refusal that asks to wait ends the approval. One press approves the same again, with what stands on the server.
+    world.more = {phase: 'extension_refused', approval: {max_commitment_sats: 12500}, retry_at_ms: Date.now() + 900000, answer: {refused: {reason: {rate_limited: {retry_after_ms: 900000}}, observed_at_ms: Date.now()}}};
+    await press('Approve');
+    for (const text of ['The provider asks us to wait', 'You can try again from', 'for at most 12,500 sats']) says(text);
+    check([...document.querySelectorAll('#m16-job button')].at(-1).disabled, 'not before that time');
+    await shot('D2-wait');
+    // More time that was approved and not sent goes on, unless a mode stands since then.
+    const waiting = {phase: 'extension_approved', approval: {max_commitment_sats: 12500}};
+    tap('#m4-back');
+    await openServer(running({extension: waiting}));
+    says('You approved more time. It is not added yet.');
+    const unpinned = {standing_modes: [{mode: 'no_artifact_pin', label: 'An installation with no artifact pin'}]};
+    await openServer(running({extension: waiting, ...unpinned}));
+    check(!seen().includes('You approved more time.'), 'the old approval does not name the mode');
+    world.more = {phase: 'extension_refused', approval: {max_commitment_sats: 11000}, retry_at_ms: Date.now() - 1, answer: {refused: {reason: {rate_limited: {retry_after_ms: 1}}, observed_at_ms: Date.now() - 1}}};
+    await press('Add time');
+    says('an installation with no artifact pin');
+    await press('Approve');
+    says('an installation with no artifact pin');
+    const approvals = asks('approve_extension').length;
+    world.more = {phase: 'extension_accepted'};
+    await press('Try again');
+    const renewed = asks('approve_extension');
+    check(renewed.length === approvals + 1 && renewed.at(-1).approval.max_commitment_sats === 11000 && renewed.at(-1).approval.modes.join() === 'no_artifact_pin', 'one press is one new approval');
+    // A payment request that was refused is asked for anew only on a press.
+    world.machine = running();
+    world.balance = {available_sats: 4000};
+    world.more = ask => (ask.another_deposit ? invoice({id: 'd3', requested_sats: 7000}) : {refused: {reason: {rate_limited: {retry_after_ms: 1}}, observed_at_ms: Date.now() - 1000}});
+    await openServer(running());
+    await press('Add time');
+    await press('Approve and pay');
+    await press('Try again');
+    says('7,000 sats');
+    tap('#m4-back');
+    // Nobody pays into a balance that was opened elsewhere since the page was read.
+    world.balance = {phase: 'credential_rejected'};
+    await openServer(running());
+    await press('Add time');
+    says('This browser can no longer open your balance');
+    tap('#m4-back');
+    world.balance = {available_sats: 4000};
+    // While the provider wants fewer questions, what was read stays, and nothing is asked before its time.
+    await openServer({phase: 'rate_limited', machine: {phase: 'rate_limited', retry_at_ms: Date.now() + 17000}, balance: {available_sats: 4000}});
+    says('Paid until about');
+    const reads = asks('machine_status').length;
+    await openServer(running());
+    check(asks('machine_status').length === reads && window.putOff.length === 1, 'the next read waits');
+    const real = Date.now;
+    Date.now = () => real() + 17100;
+    await later();
+    check(asks('machine_status').length === reads + 1, 'then it is read once');
+    world.balance = {available_sats: 50000};
+    // The lost answer: two dates, and the person's word.
+    const before = {runway_until: iso(Date.now() + 20 * day), observed_at_ms: Date.now() - 60000};
+    const open1 = {phase: 'extension_open', extension_key: 'x1', before, observed: {runway_until: iso(Date.now() + 50 * day), observed_at_ms: Date.now()}};
+    await openServer(running({extension: open1}));
+    if (document.body.dataset.screen !== 'machine-detail') { tap('#m4-back'); await openServer(running({extension: open1})); }
+    for (const text of ['We do not know yet if the time was added', 'Paid until, before', 'Paid until, now', 'may be added, and paid, twice']) says(text);
+    await shot('D2-lost');
+    await press('Count it as not done');
+    check(asks('dispose_extension')[0].continuation === 'as_if_not_done' && asks('dispose_extension')[0].key === 'x1', 'the word is kept');
+    says('Running');
+    // A command without a result holds more time back. Only a press says so.
+    await openServer(running({extension: {phase: 'extension_waiting_for_command', waiting_for_commands: [{call: 1, kind: 'exec'}]}}));
+    says('Paid until about');
+    await press('Add time');
+    world.answers = {approve_extension: () => ({phase: 'extension_waiting_for_command', waiting_for_commands: [{call: 1, kind: 'exec'}]})};
+    await press('Approve');
+    says('A command on this server has no result yet');
+    await shot('D2-command');
+    world.answers = undefined;
+    // The paid time is over.
+    const ends_at = iso(Date.now() + 3600000);
+    await openServer(running({}, {state: 'stopped', grace: {ends_at}, committed_sats: 0}));
+    for (const text of ['Switched off', 'Kept until', 'it stays in your balance, but this server and its disk are gone']) says(text);
+    check(!visible(q('#m11-health')) && !visible(q('#m2-machine-live')), 'nothing to do on a server that is off');
+    await shot('D3');
+    world.more = {phase: 'extension_reviving'};
+    world.machine = running({extension: {phase: 'extension_reviving'}}, {state: 'stopped'});
+    await press('Add time and switch it on');
+    says('The time counts from the moment the server runs.');
+    await press('Approve');
+    says('Switching your server on');
+    await shot('D4');
+    world.machine = running({extension: {phase: 'extension_revival_failed'}}, {state: 'stopped', grace: {ends_at}, committed_sats: 0});
+    await later();
+    says('The server could not be switched on');
+    says('Nothing was charged.');
+    check(!visible(q('#m2-machine-live')) && !visible(q('#m11-health')), 'and still nothing to do on it');
+    await shot('D4b');
+    await openServer(running({}, {state: 'stopped', grace: {ends_at: iso(Date.now() - 1000)}}));
+    says('Its time is over');
+    check(!seen().includes('Add time'), 'no more time after the end');
+    // It is gone, for each reason.
+    for (const [reason, text] of [['runway_over', 'Its paid time was over'], ['traffic_limit', 'more than its monthly limit'], ['rate_outage', 'no bitcoin price for too long'], ['other', 'It gave no reason we know.'], ['customer', 'You deleted it.']]) {
+      await openServer(running({phase: 'gone'}, {state: 'deleted', end_reason: reason}));
+      says(text, reason);
+    }
+    await shot('D6');
+    tap('#m4-back');
+    says('Deleted');
+    void invoice;
+  },
+
+  // Deleting: one approval, a lost answer, a request that never arrived, and a server that never proved itself.
+  async rentalDelete({q, open, tap, expect, check, asks, says, press, later, world, running, owned, openServer, serve, report, send, endpoint, visible, shot}) {
+    await open(owned({sessions: [{identity: 's1', session_state: 'live', bound_set: ['server-1'], goal: null}]}));
+    document.querySelector('[data-machine-name="server-1"]').click();
+    await openServer(running({standing_modes: [{mode: 'no_artifact_pin', label: 'An installation with no artifact pin'}]}));
+    const start = async () => { for (const fold of document.querySelectorAll('#m16-server details')) fold.open = true; await press('Delete server'); };
+    await start();
+    says('End the session first.');
+    check(!q('#m16-delete'), 'no deletion while a session is open');
+    check(asks('delete').length === 0, 'nothing is sent');
+    send(report(owned({sessions: [], restored: true})));
+    await serve();
+    says('Delete server-1 at 192.0.2.10 with everything on it.');
+    says('The server’s ID at Example Cloud: v1');
+    says('an installation with no artifact pin');
+    says('If another phone is still working on this server, that work is lost too.');
+    const act = [...document.querySelectorAll('#m16-job button')].at(-1);
+    check(act.disabled, 'a tick first');
+    await shot('D5');
+    tap('#m16-delete');
+    await press('Delete server');
+    check(JSON.stringify(asks('delete')[0].approval) === JSON.stringify({machine: 'server-1', vendor_id: 'v1', acknowledge_destruction: true, abandon_unfinished: false, modes: ['no_artifact_pin']}), `the approval: ${JSON.stringify(asks('delete')[0].approval)}`);
+    says('The server is being deleted');
+    await shot('D5-sent');
+    world.machine = running({phase: 'gone'}, {state: 'deleted', end_reason: 'customer'});
+    await later();
+    says('You deleted it.');
+    await openServer(running({deletion: {phase: 'deletion_unknown'}}));
+    says('We do not know yet if your deletion arrived');
+    check(window.putOff.length === 1, 'it is asked again by itself');
+    await shot('D5-unknown');
+    world.machine = running({deletion: {phase: 'deletion_not_found', key: 'k2', observed_at_ms: Date.now()}});
+    await later();
+    says('The provider shows no deletion from you');
+    await shot('D5-lost');
+    await press('Delete it again');
+    check(asks('dispose_delete')[0].key === 'k2' && asks('delete').length === 1, 'the lost one is settled, and nothing is sent without a new approval');
+    expect('rented-server', 'a new approval');
+    tap('#m4-back');
+    await openServer(running({deletion: {phase: 'deletion_failed', operation: {id: 'o2'}}}));
+    says('The provider did not delete the server');
+    // A server that did not prove itself is given up from its order.
+    world.status = {...world.status, phase: 'first_contact', approval: null};
+    world.advance = {phase: 'first_contact', endpoint, status: {refused: 'host-certificate-refused'}};
+    world.machine = running();
+    send(report(owned({poc_targets: []})));
+    workspace.go('home');
+    await serve();
+    document.querySelector('[data-machine-name="server-1"]').click();
+    await serve();
+    await press('Delete this server');
+    says('Delete server-1 at 192.0.2.10');
+    tap('#m16-delete');
+    world.status = {...world.status, phase: 'deleting'};
+    await press('Delete server');
+    check(asks('delete').at(-1).approval.abandon_unfinished === true, 'as an unfinished server');
+    says('The server is being deleted');
+    check(visible(q('#m16-server')), 'on the page of the server');
   },
 
   // Both providers on one page: one choice, and each review names the other's open order.

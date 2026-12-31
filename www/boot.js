@@ -1696,23 +1696,26 @@ const renderSetup = (store) => {
   // In a long list an idle machine's row is short: its full row arrives with its delivery details.
   const approved = (store.setup ?? []).map(row => row.summary ? keptDelivery(row.entry.machine)?.setup ?? row : row);
   const short = approved.filter(row => row.summary);
-  const entries = approved.length ? approved.filter(row => !row.summary).map(m => m.entry) : store.setup_offer ?? [];
+  const entries = approved.length ? approved.filter(row => !row.summary && row.entry.vendor !== 'provisiond').map(m => m.entry) : store.setup_offer ?? [];
   if (!approved.length && !entries.length) return;
-  paragraph(facts, approved.length ? 'Approved setup' : 'Approve the setup');
-  const purchase = Boolean(store.procurement?.phase || earlierPurchaseCount(store.procurement));
-  if (!purchase) paragraph(facts, "Prices are fixture data, not a vendor's price.");
-  for (const entry of entries) {
-    const billing = entry.cost.period.billing;
-    const period = billing ? `${billing.count} ${billing.interval}` : entry.cost.period;
-    paragraph(facts, `${entry.machine}: ${entry.vendor}; ${entry.product}; ${entry.region}; ${entry.cost.amount} ${entry.cost.unit} per ${period}.`);
+  // A server of a prepaid balance has its price, its time and its end on its own page.
+  if (entries.length || short.length) {
+    paragraph(facts, approved.length ? 'Approved setup' : 'Approve the setup');
+    const purchase = Boolean(store.procurement?.phase || earlierPurchaseCount(store.procurement));
+    if (!purchase) paragraph(facts, "Prices are fixture data, not a vendor's price.");
+    for (const entry of entries) {
+      const billing = entry.cost.period.billing;
+      const period = billing ? `${billing.count} ${billing.interval}` : entry.cost.period;
+      paragraph(facts, `${entry.machine}: ${entry.vendor}; ${entry.product}; ${entry.region}; ${entry.cost.amount} ${entry.cost.unit} per ${period}.`);
+    }
+    if (short.length) paragraph(facts, `${short.length} more saved machine${short.length === 1 ? '' : 's'}: open a machine’s delivery details to see its approved setup.`);
+    else if (!purchase) {
+      const monthly = entries.reduce((sum, entry) => sum + BigInt(entry.cost.amount), 0n);
+      paragraph(facts, `Setup total: ${monthly} sat per month; ${monthly * 12n} sat per year.`);
+    }
+    paragraph(facts, 'Each machine will be bound alone in its own session.');
+    paragraph(facts, purchase ? 'The purchase card records the approved billing interval and currency. App Lock and Stop task do not cancel the VM or its billing. Payment remains external, and this page does not change automatic renewal.' : "Recurring means each machine is billed by its vendor every month from the moment it is created until it is destroyed or abandoned, whether or not setup finishes. Farseed never pays for a machine and cannot stop a vendor's billing; only you can.");
   }
-  if (short.length) paragraph(facts, `${short.length} more saved machine${short.length === 1 ? '' : 's'}: open a machine’s delivery details to see its approved setup.`);
-  else if (!purchase) {
-    const monthly = entries.reduce((sum, entry) => sum + BigInt(entry.cost.amount), 0n);
-    paragraph(facts, `Setup total: ${monthly} sat per month; ${monthly * 12n} sat per year.`);
-  }
-  paragraph(facts, 'Each machine will be bound alone in its own session.');
-  paragraph(facts, purchase ? 'The purchase card records the approved billing interval and currency. App Lock and Stop task do not cancel the VM or its billing. Payment remains external, and this page does not change automatic renewal.' : "Recurring means each machine is billed by its vendor every month from the moment it is created until it is destroyed or abandoned, whether or not setup finishes. Farseed never pays for a machine and cannot stop a vendor's billing; only you can.");
   if (!approved.length) {
     if (store.lifecycle_state === 'ended') return;
     const button = document.createElement('button');
@@ -5912,7 +5915,8 @@ const workspace = createWorkspace({
   projectRelay: () => publisherRelay?.url,
   endSession: identity => worker.postMessage({task: {action: 'end-session', session: identity}}),
   goOn: (task, session) => goOnFixed(task, session, worker),
-  rental: {open: () => rental?.open(), waits: () => rental?.waits(), active: () => rental?.active(), use: value => rental?.use(value)},
+  rental: {open: () => rental?.open(), waits: () => rental?.waits(), active: () => rental?.active(), use: value => rental?.use(value),
+    label: name => rental?.label(name)},
   post: message => worker?.postMessage(message),
   // Where a key that the credit pays works: the deployment's AI service, or the one entered for the credit.
   aiDefaults: () => [deploymentFields, !taskDetailsStore?.poc_configuration?.key_set && {chat_endpoint: $('poc-endpoint').value, model: $('poc-model').value}]
