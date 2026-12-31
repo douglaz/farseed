@@ -7,20 +7,39 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
   settings, vault, sats, bytes, clock}) {
   // What the provider said last about each server, and when it was read.
   const seen = new Map();
-  let machine;
-  // The screen beside the server's page: more time, or the deletion.
-  let job;
-  // The price of more time as it is shown, and the last answer about its payment.
-  let price;
-  let paid;
-  let note = '';
+  // One opening of one screen of one server. `job`: the screen beside its page, more time or the deletion.
+  // With it: the price as it is shown, the last answer about its payment, and what to say there.
+  let here = {};
   // The server whose open command held more time back.
   let held;
   let timer;
 
+  function enter(machine, job, more) {
+    pause();
+    return here = {machine, job, ...more};
+  }
+  const still = at => at === here && workspace.selectedMachine() === at.machine && workspace.view() === (at.job ? 'rented-server' : 'machine-detail');
+  // What a button or a timer does belongs to the opening it was made in. Once that is left, it does nothing.
+  const bound = act => {
+    const at = here;
+    return () => {
+      if (!still(at)) return undefined;
+      pause();
+      return act(at);
+    };
+  };
+  // One question of such a flow. Once its screen is left it is not sent any more, and an answer that comes
+  // later moves nothing here: what it may have changed is read again, for its own server.
+  async function step(at, action, values) {
+    const answer = await ask(action, values, () => still(at));
+    if (answer.dropped || still(at)) return answer;
+    if (!['read', 'quote'].includes(action)) await read(at);
+    return {dropped: true};
+  }
+
   const kind = answer => kindOf(answer, '');
-  const button = (parent, text, act, more) => pressed(parent, text, () => { note = ''; return act(); }, more);
-  const got = () => seen.get(machine);
+  const button = (parent, text, act, more) => pressed(parent, text, bound(at => { at.note = ''; return act(at); }), more);
+  const got = (at = here) => seen.get(at.machine);
   const vendorId = name => vault().status.machines?.find(server => server.machine === name)?.vendor_id ?? seen.get(name)?.machine?.id;
   const holds = name => vault().report.sessions?.some(session => session.session_state !== 'ended' && session.bound_set?.includes(name));
   const bought = name => Boolean(vault().report.setup?.some(row => row.entry?.vendor === 'provisiond' && row.entry.machine === name));
@@ -40,7 +59,7 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
     const {deletion, extension} = view;
     if (view.phase === 'deletion_accepted') return 'deleting';
     if (['deletion_unknown', 'deletion_not_found', 'deletion_failed', 'delete_refused'].includes(deletion?.phase)) return deletion.phase;
-    if (extension?.waiting_for_commands && held === machine) return 'command';
+    if (extension?.waiting_for_commands && held === here.machine) return 'command';
     if (['extension_open', 'extension_reviving', 'extension_revival_failed'].includes(extension?.phase)) return extension.phase;
     if (['creating', 'running', 'stopped', 'failed'].includes(view.phase)) return view.machine.grace ? 'grace' : view.phase;
     return 'silent';
@@ -59,21 +78,24 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
   }
   function again(wait, act) {
     pause();
-    if (wait !== undefined) timer = setTimeout(() => { timer = undefined; if (showing()) background(act); }, Math.max(wait, quiet()));
+    const go = bound(act);
+    if (wait !== undefined) timer = setTimeout(() => { timer = undefined; background(go); }, Math.max(wait, quiet()));
   }
-  // A read by itself, not before the time that the provider asked us to wait for.
-  const soon = act => (quiet() ? again(0, act) : background(act));
-  const showing = () => machine !== undefined && ['machine-detail', 'rented-server'].includes(workspace.view());
+  // A step by itself, not before the time that the provider asked us to wait for.
+  const soon = act => {
+    if (quiet()) again(0, act);
+    else background(bound(act));
+  };
 
-  async function read() {
-    pause();
-    const name = machine, view = await ask('machine_status', {machine: name});
+  // What the provider says about one server is kept under its name, also when its screen was left meanwhile.
+  async function read({machine}) {
+    const view = await ask('machine_status', {machine});
     if (view.dropped) return;
     // What was read stays on the screen while the provider wants fewer questions.
-    if (view.phase === 'rate_limited' && !['silent', undefined].includes(state(seen.get(name)))) return again(0, read);
-    seen.set(name, view.error ? {phase: 'silent'} : view);
+    const wait = view.phase === 'rate_limited' && !['silent', undefined].includes(state(seen.get(machine)));
+    if (!wait) seen.set(machine, view.error ? {phase: 'silent'} : view);
     if (view.phase === 'gone') await readStatus();
-    if (name === machine) again(pace(got()), read);
+    if (machine === here.machine) again(wait ? 0 : pace(got()), read);
   }
   // Each server once after the vault opens, so that Home can say that a paid time is over.
   async function readAll() {
@@ -87,89 +109,80 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
   }
 
   // ---- More time.
-  async function open(what, least) {
-    job = what;
-    paid = price = undefined;
-    workspace.showRented(machine, 'rented-server');
-    if (!got()) await read();
-    if (what === 'time') await quote(least);
+  async function open(job, more) {
+    const at = enter(here.machine, job, more);
+    workspace.showRented(at.machine, 'rented-server');
+    if (job === 'time') return quote(at);
+    if (!got(at)) await read(at);
   }
   // The price of a new purchase of the same size, which the provider asks for more time too.
-  async function quote(least = 0) {
-    price = undefined;
-    const {offer} = got() ?? {};
-    if (!offer) return;
-    const list = await ask('read', {request: {read: 'offers', provider: settings().account}});
+  async function quote(at) {
+    at.price = undefined;
+    if (!got(at)?.offer) await read(at);
+    if (!got(at)) return;
+    const {offer, machine} = got(at);
+    if (!offer) { at.price = {}; return; }
+    const list = await step(at, 'read', {request: {read: 'offers', provider: settings().account}});
     if (list.dropped) return;
-    const now = list.offers?.find(item => item.id === offer.id && item.regions.includes(got().machine.region)) ?? offer;
-    const answer = await ask('quote', {offer: now, runway_seconds: MORE_SECONDS, headroom_sats: settings().headroom});
+    const now = list.offers?.find(item => item.id === offer.id && item.regions.includes(machine.region)) ?? offer;
+    const answer = await step(at, 'quote', {offer: now, runway_seconds: MORE_SECONDS, headroom_sats: settings().headroom});
     if (answer.dropped) return;
-    const balance = await ask('read', {request: {read: 'balance'}});
+    const balance = await step(at, 'read', {request: {read: 'balance'}});
     if (balance.dropped) return;
     // Nobody pays into a balance that is closed or opened elsewhere.
-    if (['closed', 'credential_rejected'].includes(balance.phase)) { paid = balance; return; }
-    price = Number.isSafeInteger(answer.maximum_sats) ? {total: Math.max(answer.maximum_sats, least), balance: balance.available_sats} : {};
+    if (['closed', 'credential_rejected'].includes(balance.phase)) { at.paid = balance; return; }
+    at.price = Number.isSafeInteger(answer.maximum_sats) ? {total: Math.max(answer.maximum_sats, at.least ?? 0), balance: balance.available_sats} : {};
   }
-  async function approve(limit = price.total) {
-    const answer = await ask('approve_extension', {approval: {machine, vendor_id: vendorId(machine), additional_seconds: MORE_SECONDS,
-      max_commitment_sats: limit, acknowledge_extension: true, modes: modes(got())}});
+  // `approval`: as it stood on the screen when it was pressed.
+  async function approve(at, approval) {
+    const answer = await step(at, 'approve_extension', {approval});
     if (answer.dropped) return;
-    held = answer.phase === 'extension_waiting_for_command' ? machine : undefined;
-    if (answer.phase !== 'extension_approved') {
-      if (answer.error) note = 'Nothing was approved. Look at the server again before you press once more.';
-      return back(answer);
-    }
-    await pay();
+    held = answer.phase === 'extension_waiting_for_command' ? at.machine : undefined;
+    if (answer.phase === 'extension_approved') return pay(at);
+    await back(answer, 'Nothing was approved. Look at the server again before you press once more.');
   }
   // One step of the payment. The worker sends the request for more time once, when the balance covers it.
-  async function pay(extra = {}) {
-    pause();
-    const answer = await ask('advance_extension', {machine, ...extra});
+  async function pay(at, extra = {}) {
+    at.going = true;
+    const answer = await step(at, 'advance_extension', {machine: at.machine, ...extra});
     if (answer.dropped) return;
-    if (answer.phase === 'rate_limited' && paid && kind(paid) === 'paying') return again(RENTED_PACE.paying, pay);
-    if (answer.phase === 'extension_waiting_for_command') held = machine;
+    if (answer.phase === 'rate_limited' && at.paid && kind(at.paid) === 'paying') return again(RENTED_PACE.paying, pay);
+    if (answer.phase === 'extension_waiting_for_command') held = at.machine;
     if (answer.phase?.startsWith('extension_') && !['extension_needs_funding', 'extension_needs_fresh_read'].includes(answer.phase) || answer.phase === 'lost') return back(answer);
-    paid = answer;
+    at.paid = answer;
     again(kind(answer) === 'paying' ? RENTED_PACE.paying : undefined, pay);
   }
-  // Back on the server's page with what the provider says now.
-  async function back(answer) {
-    job = paid = undefined;
-    if (answer?.phase === 'extension_refused') return refused(answer);
-    if (answer?.phase === 'extension_accepted') note = 'The provider confirmed the added time.';
-    workspace.showRented(machine, 'machine-detail');
-    await read();
+  // Back on the server's page with what the provider says now. `words`: what an error means.
+  async function back(answer = {}, words = '') {
+    if (answer.phase === 'extension_refused') return refused(answer);
+    const at = enter(here.machine, undefined, {note: answer.error ? words : answer.phase === 'extension_accepted' ? 'The provider confirmed the added time.' : ''});
+    workspace.showRented(at.machine, 'machine-detail');
+    await read(at);
   }
-  async function refused(answer) {
-    const reason = answer.answer.refused.reason;
-    if (reason.cap_too_low || reason.insufficient_balance) {
-      await open('time', reason.cap_too_low?.required_sats);
-      note = reason.cap_too_low ? 'The price changed. Nothing was added yet. Check it again.' : 'Your balance was not enough. Nothing was added yet.';
-      return;
+  function refused({answer: {refused}, retry_at_ms, approval}) {
+    const {cap_too_low, insufficient_balance} = refused.reason;
+    if (cap_too_low || insufficient_balance) {
+      return open('time', {least: cap_too_low?.required_sats,
+        note: cap_too_low ? 'The price changed. Nothing was added yet. Check it again.' : 'Your balance was not enough. Nothing was added yet.'});
     }
-    job = 'time';
-    paid = {refused: answer.answer.refused, retry_at_ms: answer.retry_at_ms, limit: answer.approval?.max_commitment_sats};
+    enter(here.machine, 'time', {paid: {refused, retry_at_ms, limit: approval?.max_commitment_sats}});
   }
-  async function settle(continuation) {
-    const done = await ask('dispose_extension', {machine, key: got().extension.extension_key, continuation});
-    if (!done.dropped) await read();
+  async function settle(at, key, continuation) {
+    const done = await step(at, 'dispose_extension', {machine: at.machine, key, continuation});
+    if (!done.dropped) await read(at);
   }
 
-  // ---- Deletion.
-  async function remove() {
-    const saved = vault().report.poc_targets?.some(server => server.machine === machine);
-    const answer = await ask('delete', {approval: {machine, vendor_id: vendorId(machine), acknowledge_destruction: true, abandon_unfinished: !saved,
-      modes: modes(got())}});
+  // ---- Deletion. `approval`: as it stood beside the tick.
+  async function remove(at, approval) {
+    const answer = await step(at, 'delete', {approval});
     if (answer.dropped) return;
-    if (answer.error) note = 'Nothing was deleted. Look at the server again before you press once more.';
-    await back();
+    await back(answer, 'Nothing was deleted. Look at the server again before you press once more.');
   }
-  async function removeAgain() {
-    const {phase, key} = got().deletion;
+  async function removeAgain(at, {phase, key}) {
     if (phase === 'deletion_not_found') {
-      const done = await ask('dispose_delete', {machine, key});
+      const done = await step(at, 'dispose_delete', {machine: at.machine, key});
       if (done.dropped) return;
-      if (done.error) return read();
+      if (done.error) return read(at);
     }
     await open('delete');
   }
@@ -210,17 +223,17 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
       case 'deletion_not_found':
         scene('The provider shows no deletion from you', `Farseed looked through all your requests there at ${clock(deletion.observed_at_ms)}. The server may still run and cost money.`,
           'You can delete it again. If the first request still turns up, it deletes the same server.');
-        button(box, 'Delete it again', removeAgain);
+        button(box, 'Delete it again', at => removeAgain(at, deletion));
         button(box, 'Keep checking', read);
         return;
       case 'deletion_failed': case 'delete_refused':
         scene('The provider did not delete the server', 'It may still run and cost money.');
-        button(box, 'Delete it again', removeAgain);
+        button(box, 'Delete it again', at => removeAgain(at, deletion));
         copyButton(box, 'Copy details for the provider', details);
         return;
       case 'command':
         scene('A command on this server has no result yet', 'Time can be added when that command is settled: wait for its result, or say in the work session how it ended.');
-        button(box, 'Open work session', () => workspace.showRented(machine, 'installing'));
+        button(box, 'Open work session', at => workspace.showRented(at.machine, 'installing'));
         button(box, 'Look again', read);
         return;
       case 'extension_open': {
@@ -229,8 +242,8 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
         facts(box, [['Paid until, before', `${day(before.runway_until)}, read ${clock(before.observed_at_ms)}`],
           ['Paid until, now', observed ? `${day(observed.runway_until)}, read ${clock(observed.observed_at_ms)}` : 'not known now']]);
         el(box, 'p', 'The date also moves a little with the bitcoin price.', 'hint');
-        button(box, 'Count it as done', () => settle('as_if_done'));
-        button(box, 'Count it as not done', () => settle('as_if_not_done'));
+        button(box, 'Count it as done', at => settle(at, extension.extension_key, 'as_if_done'));
+        button(box, 'Count it as not done', at => settle(at, extension.extension_key, 'as_if_not_done'));
         button(box, 'Look again', read);
         el(box, 'p', 'If you count it as not done and add time again, the time may be added, and paid, twice.');
         return;
@@ -250,7 +263,7 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
           copyButton(box, 'Copy details for the provider', details);
           return;
         }
-        const why = trouble(view.machine ?? view, read) ?? trouble({phase: 'no_network'}, read);
+        const why = trouble(view.machine ?? view, bound(read)) ?? trouble({phase: 'no_network'}, bound(read));
         box.remove();
         drawTrouble(parent, why, false);
         return;
@@ -268,7 +281,7 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
       }
     } else {
       pill(box, {running: 'Running', creating: 'Starting', stopped: 'Switched off', failed: 'Fault at the provider'}[word], word === 'running' ? 'ok' : 'warn');
-      if (note) el(box, 'p', note).setAttribute('role', 'status');
+      if (here.note) el(box, 'p', here.note).setAttribute('role', 'status');
       const {traffic} = server;
       facts(box, [['Paid until about', day(server.runway_until)], ['Balance', money(view)],
         ...(Number.isSafeInteger(traffic?.used_bytes) ? [['Sent this month', `${bytes(traffic.used_bytes)}${traffic.limit_bytes ? ` of ${bytes(traffic.limit_bytes)}` : ''}${traffic.observed_at ? `, read ${day(traffic.observed_at)}` : ''}`]] : [])]);
@@ -276,15 +289,18 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
     }
     if (approved(view) && !late) {
       el(box, 'p', 'You approved more time. It is not added yet.');
-      button(box, 'Go on with adding time', () => { job = 'time'; paid = price = undefined; workspace.showRented(machine, 'rented-server'); return pay(); }, {name: 'primary'});
+      button(box, 'Go on with adding time', ({machine}) => { const at = enter(machine, 'time'); workspace.showRented(machine, 'rented-server'); return pay(at); }, {name: 'primary'});
     } else if (word === 'grace' && !late && end) button(box, 'Add time and switch it on', () => open('time'), {name: 'primary'});
     else if (['running', 'stopped'].includes(word)) button(box, 'Add time', () => open('time'));
     if (word !== 'creating') giveUp();
   }
-  const details = () => [`Provider: ${settings().name}`, `Server: ${machine}`, `Server at the provider: ${vendorId(machine) ?? 'unavailable'}`,
+  const details = () => [`Provider: ${settings().name}`, `Server: ${here.machine}`, `Server at the provider: ${vendorId(here.machine) ?? 'unavailable'}`,
     `Request: ${got()?.deletion?.operation?.id ?? got()?.extension?.extension_key ?? 'unavailable'}`, `Time: ${new Date().toISOString()}`].join('\n');
 
   function drawTime(parent) {
+    const {machine, price, paid, note} = here;
+    // What one press approves: this server, this time and the maximum beside the button.
+    const approval = max_commitment_sats => ({machine, vendor_id: vendorId(machine), additional_seconds: MORE_SECONDS, max_commitment_sats, acknowledge_extension: true, modes: modes(got())});
     if (note) el(parent, 'p', note).setAttribute('role', 'status');
     if (graceEnd(got()) <= Date.now()) {
       const box = el(parent, 'section', '', 'step');
@@ -307,46 +323,50 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
       const box = el(parent, 'section', '', 'step');
       el(box, 'h2', 'A part is still missing');
       el(box, 'p', `Your payment is in your balance, and ${sats(paid.deposit_sats)} sats more are needed.`);
-      button(el(parent, 'div', '', 'sticky-cta'), 'Pay the rest', () => pay({another_deposit: true}), {name: 'primary'});
+      button(el(parent, 'div', '', 'sticky-cta'), 'Pay the rest', at => pay(at, {another_deposit: true}), {name: 'primary'});
       return;
     }
     const reason = paid?.refused?.reason;
     if (reason && ['silent', 'rejected'].includes(kind(paid))) {
-      return drawTrouble(parent, {title: 'The provider does not add time to this server now', text: ['Nothing was charged. If this stays, write to the provider.'], main: ['Look at the server', () => back()]}, true);
+      return drawTrouble(parent, {title: 'The provider does not add time to this server now', text: ['Nothing was charged. If this stays, write to the provider.'], main: ['Look at the server', bound(() => back())]}, true);
     }
     // A refusal ends its approval. After one that only asks to wait, one press approves the same again.
     // A refused payment request stays refused until the person asks for a new one.
-    const step = paid?.limit ? () => (reason.rate_limited ? approve(paid.limit) : open('time'))
-      : reason || paid?.retry_at_ms && !paid.phase ? () => pay({another_deposit: true}) : pay;
-    const scene = paid && (trouble(paid, step) ?? (kind(paid) === 'paying' ? undefined : trouble({phase: 'no_network'}, step)));
+    const limited = paid?.limit && approval(paid.limit);
+    const next = bound(limited ? at => (reason.rate_limited ? approve(at, limited) : open('time'))
+      : reason || paid?.retry_at_ms && !paid.phase ? at => pay(at, {another_deposit: true}) : at => pay(at));
+    const scene = paid && (trouble(paid, next) ?? (kind(paid) === 'paying' ? undefined : trouble({phase: 'no_network'}, next)));
     if (scene && reason?.rate_limited && paid.limit) {
       scene.text.push(`Nothing was added yet. “Try again” approves 30 more days for at most ${sats(paid.limit)} sats.`, ...stillTrue());
     }
     if (scene) return drawTrouble(parent, scene, true);
     if (paid || !price) { el(parent, 'p', 'Asking the provider…', 'step').setAttribute('role', 'status'); return; }
-    if (!price.total) return drawTrouble(parent, trouble({phase: 'no_network'}, quote), true);
-    const box = el(parent, 'section', '', 'step'), covered = price.balance >= price.total;
+    if (!price.total) return drawTrouble(parent, trouble({phase: 'no_network'}, bound(quote)), true);
+    const box = el(parent, 'section', '', 'step'), covered = price.balance >= price.total, asked = approval(price.total);
     facts(box, [['Price', `At most ${sats(price.total)} sats. ${!Number.isSafeInteger(price.balance) ? 'Your balance is not known now.' : `Your balance has ${sats(price.balance)} sats${covered ? ', so there is nothing to pay now' : '. You pay only what is missing'}.`}`]]);
     el(box, 'p', covered ? 'Farseed adds the time when you approve.' : 'When the payment arrives, Farseed adds the time by itself.');
     el(box, 'p', 'What is left over stays in your balance. The balance is never paid out.');
     if (graceEnd(got())) el(box, 'p', 'The time counts from the moment the server runs.');
     for (const line of stillTrue()) el(box, 'p', line);
-    button(el(parent, 'div', '', 'sticky-cta'), covered ? 'Approve' : 'Approve and pay', approve, {name: 'primary'});
+    button(el(parent, 'div', '', 'sticky-cta'), covered ? 'Approve' : 'Approve and pay', at => approve(at, asked), {name: 'primary'});
   }
 
+  const savedHere = name => Boolean(vault().report.poc_targets?.some(server => server.machine === name));
   function drawDelete(parent) {
+    const {machine, note} = here;
+    const approval = {machine, vendor_id: vendorId(machine), acknowledge_destruction: true, abandon_unfinished: !savedHere(machine), modes: modes(got())};
     if (note) el(parent, 'p', note).setAttribute('role', 'status');
     const view = got() ?? {}, address = view.machine?.public_ips?.[0] ?? vault().report.poc_targets?.find(server => server.machine === machine)?.host;
     const box = el(parent, 'section', '', 'step');
     if (holds(machine)) {
       el(box, 'h2', 'A work session is open on this server');
       el(box, 'p', 'End the session first. Then come back here.');
-      button(box, 'Open the server', () => workspace.showRented(machine, 'machine-detail'));
+      button(box, 'Open the server', () => back());
       return;
     }
     el(box, 'p', 'The server and everything on it are deleted now. Nobody can bring them back.');
     el(box, 'p', 'What you paid for and did not use goes back into your balance. It is not paid out.');
-    if (vendorId(machine)) el(box, 'p', `The server’s ID at ${settings().name}: ${vendorId(machine)}`);
+    if (approval.vendor_id) el(box, 'p', `The server’s ID at ${settings().name}: ${approval.vendor_id}`);
     // A restored vault does not see a session that another device still runs.
     if (vault().report.restored) el(box, 'p', 'If another phone is still working on this server, that work is lost too.');
     for (const line of stillTrue()) el(box, 'p', line);
@@ -354,7 +374,7 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
     agreed.type = 'checkbox';
     agreed.id = 'm16-delete';
     label.append(`Delete ${machine}${address ? ` at ${address}` : ''} with everything on it.`);
-    const act = button(box, 'Delete server', remove, {name: 'danger', off: !agreed.checked});
+    const act = button(box, 'Delete server', at => remove(at, approval), {name: 'danger', off: !agreed.checked});
     agreed.addEventListener('change', () => {
       act.dataset.off = agreed.checked ? '' : 'yes';
       act.disabled = !agreed.checked;
@@ -364,46 +384,43 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
   function draw() {
     const {ready} = vault(), view = workspace.view();
     const name = ready && ['machine-detail', 'rented-server'].includes(view) ? workspace.selectedMachine() : undefined;
-    if (name !== machine || view === 'machine-detail' && job) {
-      const entered = name !== machine;
-      if (entered) note = '';
-      machine = name;
-      job = paid = price = undefined;
-      pause();
+    if (name !== here.machine || view === 'machine-detail' && here.job) {
+      const entered = name !== here.machine;
+      enter(name);
       // What was read before is shown until the provider answers again.
       if (seen.has(name)) entered ? soon(read) : again(pace(got()), read);
     }
     const mine = name !== undefined && bought(name);
     document.body.dataset.rented = mine && label(name) ? 'only' : '';
     slots.server.hidden = !mine || view !== 'machine-detail';
-    slots.job.hidden = !mine || view !== 'rented-server' || !job;
+    slots.job.hidden = !mine || view !== 'rented-server' || !here.job;
     for (const slot of [slots.server, slots.job]) if (slot.hidden) paint(slot, [], () => {});
     if (!slots.server.hidden) {
-      paint(slots.server, [got(), note, said(), graceEnd(got()) <= Date.now()], () => {
+      paint(slots.server, [got(), here.note, said(), graceEnd(got()) <= Date.now()], () => {
         if (got()) drawState(slots.server, got());
         else el(slots.server, 'p', 'Asking the provider…', 'step').setAttribute('role', 'status');
       });
       if (!got() && vault().status.phase && timer === undefined) soon(read);
     }
-    const title = document.getElementById('rented-server-title');
+    const title = document.getElementById('rented-server-title'), {machine, job, price, paid} = here;
     if (!slots.job.hidden) {
       const text = job === 'delete' ? `Delete ${machine}?` : paid && kind(paid) === 'paying' ? 'Pay for 30 more days' : 'Add 30 days';
       if (title.textContent !== text) title.textContent = text;
-      paint(slots.job, [job, price, paid, note, said(), got()?.standing_modes, holds(machine)], () => (job === 'delete' ? drawDelete : drawTime)(slots.job));
+      paint(slots.job, [job, price, paid, here.note, said(), got()?.standing_modes, holds(machine), vendorId(machine), savedHere(machine)], () => (job === 'delete' ? drawDelete : drawTime)(slots.job));
     }
   }
 
   return {
     draw, pause,
-    // The page is back in front, or the vault has just opened.
+    // The page is back in front, or the vault has just opened. Only a payment that was begun here goes on.
     wake() {
-      if (showing()) soon(job === 'time' && paid ? pay : read);
-      else background(readAll);
+      if (!still(here)) background(readAll);
+      else soon(here.going ? at => pay(at) : here.job === 'time' && !here.price && !here.paid ? quote : read);
     },
-    forget() { pause(); seen.clear(); machine = job = price = paid = held = undefined; note = ''; },
+    forget() { seen.clear(); held = undefined; enter(); },
     // A server that did not prove itself is given up from its order.
     giveUp(name) {
-      machine = name;
+      enter(name);
       return open('delete');
     },
     label,

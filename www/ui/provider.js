@@ -99,9 +99,10 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   let queue = Promise.resolve();
 
   // The worker takes one of these requests at a time.
-  function ask(action, values = {}) {
+  // `wanted`: whether the screen that asks is still open when the turn comes.
+  function ask(action, values = {}, wanted = () => true) {
     const mark = epoch;
-    const turn = queue.then(() => mark !== epoch || document.hidden ? {dropped: true} : new Promise(resolve => {
+    const turn = queue.then(() => mark !== epoch || document.hidden || !wanted() ? {dropped: true} : new Promise(resolve => {
       const request = crypto.randomUUID();
       const limit = setTimeout(() => receive({request, error: 'timeout'}), ANSWER_LIMIT_MS);
       open.set(request, value => { clearTimeout(limit); resolve(value); });
