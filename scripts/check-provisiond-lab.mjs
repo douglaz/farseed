@@ -585,9 +585,21 @@ try {
   };
   const extensionRoute = `POST /v1/machines/${vendor_id}/actions/extend-runway`;
   const extensionPosts = () => routed.counts.get(extensionRoute) ?? 0;
-  await approveExtension(180, await extensionCap());
+  // The provider's list leaves this size out now, and still it names what more time costs.
+  await stockChanges(false);
+  await waitFor(async () => !(await stillListed()), 'sold-out offer stayed listed');
+  const fundsBefore = await read('balance');
+  const price = await ask({action:'extension_price',machine:plan.machine,additional_seconds:180});
+  expect(price.phase === 'extension_price' && price.price_sats > 0 && extensionPosts() === 1,
+    'the provider named no price for more time');
+  const fundsAfter = await read('balance'), unextended = await machineStatus();
+  expect(fundsAfter.available_sats === fundsBefore.available_sats && !unextended.extension,
+    'asking for a price changed the balance or left an extension');
+  record('Price of more time for a sold-out size, with nothing charged or left open');
+  await approveExtension(180, price.price_sats + 100);
   expect((await extend()).phase === 'extension_accepted', 'running extension was not accepted');
-  record('Exact success for a running extension');
+  record('Exact success for a running extension at the price that was asked');
+  await stockChanges(true);
 
   current = 'extension maximum';
   await approveExtension(30, 0);
