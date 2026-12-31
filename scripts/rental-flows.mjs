@@ -592,7 +592,7 @@ export const rentalScenarios = {
     check(q('#tau-provider-approval-form').contains(q('#tau-provider-relay')) && !/After the order/.test(q('#tau-relay-access').textContent), 'the other review has its field again');
   },
   // A relay of one's own lets the phone in only with an entry in its configuration. Only a server that does not answer asks for it.
-  async rentalRelayEntry({q, tap, check, message, posted, account, comeBack, open, orderSmall, endpoint, seen, visible}) {
+  async rentalRelayEntry({q, tap, check, message, posted, account, comeBack, open, orderSmall, endpoint, seen, visible, settled}) {
     account();
     await open();
     await orderSmall();
@@ -604,6 +604,11 @@ export const rentalScenarios = {
     check(q('#m13-relay-entry').textContent.includes('ab'.repeat(32)) && q('#m13-relay-entry').textContent.includes('"192.0.2.10:22"') && visible(q('#m13-copy-relay-entry')), `this phone’s key and the server’s address: ${q('#m13-relay-entry').textContent}`);
     tap('#m4-back');
     check(block.parentElement === home && !block.open && !q('#m13-relay-entry').textContent.includes('192.0.2.10'), 'the connect screen has its block back');
+    workspace.showRental('server-1');
+    check(await shown(true, {refused: 'relay', reason: 'pass'}), 'the entry again');
+    tap('#tau-lock');
+    await settled();
+    check(posted().filter(item => item?.retire_runtime).length === 1 && block.parentElement === home, 'Lock locks beside the entry, and the block is back');
   },
   // The balance still names the payment of the order. The first payment request for more time follows the approval by itself, once.
   async rentalMoreTime({open, check, asks, says, seen, press, world, owned, running, openServer, invoice, later}) {
@@ -626,9 +631,18 @@ export const rentalScenarios = {
     await press('Approve and pay');
     says('A part is still missing');
     check(more().split('true').length === 2, `nor after a new approval: ${more()}`);
+    // The provider took the request and switches the server on: the next approval begins anew.
+    world.more = {phase: 'extension_reviving'};
+    await press('Pay the rest');
+    world.more = ask => (ask.another_deposit ? invoice({id: 'd3', requested_sats: 7000}) : {phase: 'extension_needs_funding', deposit_sats: 7000});
+    await openServer(running());
+    await press('Add time');
+    await press('Approve and pay');
+    check(!seen().includes('A part is still missing'), 'nothing was paid for this approval yet');
+    says('7,000 sats');
   },
   // A session that ends takes its modes with it. Both approvals name what the provider's server has after that.
-  async rentalSessionEnds({q, open, check, asks, says, seen, press, send, report, serve, world, owned, running, openServer}) {
+  async rentalSessionEnds({q, open, check, asks, says, seen, press, send, report, serve, world, owned, running, openServer, message, posted}) {
     const session = {sessions: [{identity: 's1', session_state: 'live', bound_set: ['server-1'], goal: null}]};
     const brief = {standing_modes: [{mode: 'no_brief', label: 'Acting on a goal with no brief'}]}, line = 'acting on a goal with no brief';
     const end = async () => { world.machine = running(); send(report(owned({sessions: []}))); };
@@ -648,6 +662,19 @@ export const rentalScenarios = {
     await openServer(running(brief));
     await end();
     await serve();
+    // It ends while the price is on its way.
+    send(report(owned(session)));
+    await openServer(running(brief));
+    world.answers = {extension_price: () => undefined};
+    await press('Add time');
+    await end();
+    await serve();
+    world.answers = undefined;
+    message({provisiond: {request: posted().map(item => item.request?.provisiond).filter(item => item?.ask.action === 'extension_price').at(-1).request, phase: 'extension_price', price_sats: 10000}});
+    await serve();
+    says('At most 11,000 sats.');
+    check(!seen().includes(line), 'the price stands beside what holds now');
+    await openServer(running());
     q('#m16-server summary').click();
     await press('Delete server');
     check(!seen().includes(line), 'the deletion shows no mode that ended');
@@ -667,21 +694,35 @@ export const rentalScenarios = {
     world.machine = running();
     await later();
     says('4,000 sats');
-    // What was read stays while a later command runs. More time waits for its end, and then goes on by itself.
+    // What was read stays while a later command runs. The price is never asked for by itself (`CNF-120` (i)).
     world.answers = {machine_status: () => ({error}), extension_price: () => ({error})};
     await press('Add time');
     says(words);
     check(!/Approve/.test(q('#m16-job').innerText), 'no approval meanwhile');
     world.answers = undefined;
     await later();
+    check(asks('extension_price').length === 0, 'no price question by a timer');
+    await press('Look again');
     says('At most 11,000 sats.');
+    // A command that began since then: nothing was sent, and the page says so.
+    const sent = 'Farseed was working on a server, so nothing was sent.';
+    world.answers = {approve_extension: () => ({error}), delete: () => ({error})};
+    await press('Approve and pay');
+    says(sent);
+    q('#m16-server summary').click();
+    await press('Delete server');
+    q('#m16-delete').click();
+    await press('Delete server');
+    says(sent);
+    world.answers = undefined;
+    await press('Add time');
     // The payment that is shown stays.
     world.more = invoice({id: 'd2', requested_sats: 7000});
     await press('Approve and pay');
     world.more = {error};
     await later();
     says('7,000 sats');
-    check(asks('approve_extension').length === 1 && window.putOff.length === 1, 'one approval, and it is asked about again');
+    check(asks('approve_extension').length === 2 && window.putOff.length === 1, 'the approval is asked about again');
     await openServer({error: 'Provider response refused; saved identities remain unchanged.'});
     check(!seen().includes(words), 'another refusal is not called work');
   },

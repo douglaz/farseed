@@ -4,6 +4,7 @@ const MORE_SECONDS = 30 * 86400;
 const RENTED_PACE = {moving: 5000, open: 15000, paying: 15000, working: 5000};
 // The engine asks no provider while a command runs on a server (`PROVIDER_ENTRY_PENDING`, src/poc/inference/response.rs).
 const WORKING = 'Provider account entry refused: command response pending; retry after it completes.';
+const NOT_SENT = 'Farseed was working on a server, so nothing was sent. You can try again.';
 
 export function createRented({ask, background, readStatus, recoveryField, unkept, drawKeep, el, button: pressed, copyButton, paint, slots, workspace, showInvoice, kind: kindOf, trouble, drawTrouble: drawScene, quiet, said, waiting,
   settings, vault, sats, bytes, clock}) {
@@ -14,7 +15,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   let here = {};
   // The server whose open command held more time back.
   let held;
-  // The server that a payment for more time was shown for, until that time is confirmed.
+  // The server that a payment for more time was shown for, until the provider took the request for that time.
   let begun;
   let timer;
   let turn;
@@ -122,10 +123,11 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     }
   }
 
-  // A command runs: the same question again when it is over.
-  function working(at, act) {
-    at.renew = !at.paid && 'working';
-    again(RENTED_PACE.working, act);
+  // A command held the price question back. Only the server is read by itself; the price is asked on a press.
+  function askLater(at) {
+    at.price = {changed: 'Farseed can ask for the price now'};
+    at.renew = 'working';
+    again(RENTED_PACE.working, read);
   }
 
   // ---- More time.
@@ -140,18 +142,18 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   async function askPrice(at) {
     at.price = undefined;
     const restored = rental(at.machine), view = await read(at);
-    if (at.renew) return again(RENTED_PACE.working, askPrice);
+    if (at.renew) return void (at.price = {changed: 'Farseed can ask for the price now'});
     if (quiet()) { at.price = {answer: {phase: 'rate_limited', retry_at_ms: Date.now() + quiet()}}; return; }
     const balance = await step(at, 'read', {request: {read: 'balance'}});
     if (balance.dropped) return;
-    if (balance.error === WORKING) return working(at, askPrice);
+    if (balance.error === WORKING) return askLater(at);
     // Nobody pays into a balance that is closed or opened elsewhere.
     if (['closed', 'credential_rejected', 'rate_limited'].includes(balance.phase)) { at.price = {answer: balance}; return; }
     // After a restore the approval names the paid time: without a read that answered there is none.
     if (restored && !view?.machine_read_at_ms) return view?.phase === 'unknown' ? back() : void (at.price = {answer: {phase: 'no_network'}});
     const answer = await step(at, 'extension_price', {machine: at.machine, additional_seconds: MORE_SECONDS});
     if (answer.dropped) return;
-    if (answer.error === WORKING) return working(at, askPrice);
+    if (answer.error === WORKING) return askLater(at);
     const waits = answer.phase === 'extension_waiting_for_command';
     if (waits) held = at.machine;
     if (answer.error || waits) return back(answer, () => 'Farseed could not ask for the price. Nothing was approved.');
@@ -159,11 +161,14 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     if (answer.phase === 'extension_price_accepted') await read(at);
     at.price = Number.isSafeInteger(answer.price_sats) ? {total: answer.price_sats + settings().headroom, balance: balance.available_sats,
       ...(restored && {until: view.machine.runway_until, read: view.machine_read_at_ms})} : {answer};
+    // A session ended meanwhile, and took its modes with it.
+    if (at.renew) await read(at);
   }
   // `approval`: as it stood on the screen when it was pressed.
   async function approve(at, approval) {
     const answer = await step(at, 'approve_extension', {approval});
     if (answer.dropped) return;
+    if (answer.error === WORKING) return back(answer, () => NOT_SENT);
     held = answer.phase === 'extension_waiting_for_command' ? at.machine : undefined;
     // The last payment that arrived belongs to something earlier, so the first request for this one needs no press.
     const first = !at.paid && begun !== at.machine && [undefined, 'extension_accepted'].includes(got(at)?.extension?.phase);
@@ -177,7 +182,10 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     const answer = await step(at, 'advance_extension', {machine: at.machine, ...extra});
     if (answer.dropped) return;
     // Nothing was sent. An invoice stays on the screen meanwhile.
-    if (answer.error === WORKING) return working(at, () => pay(at, extra, first));
+    if (answer.error === WORKING) {
+      at.renew = !at.paid && 'working';
+      return again(RENTED_PACE.working, () => pay(at, extra, first));
+    }
     at.renew = false;
     if (first && answer.phase === 'extension_needs_funding') return pay(at, {another_deposit: true});
     if (answer.phase === 'rate_limited' && at.paid && kind(at.paid) === 'paying') return again(RENTED_PACE.paying, pay);
@@ -193,7 +201,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   // read and after it. Only the read shows whether anything was sent.
   async function back(answer = {}, words = () => '') {
     if (answer.phase === 'extension_refused') return refused(answer);
-    if (answer.phase === 'extension_accepted') begun = undefined;
+    if (['extension_accepted', 'extension_reviving'].includes(answer.phase)) begun = undefined;
     const at = enter(here.machine, undefined, {note: answer.error ? words() : answer.phase === 'extension_accepted' ? 'The provider confirmed the added time.' : ''});
     workspace.showRented(at.machine, 'machine-detail');
     const view = await read(at);
@@ -216,6 +224,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   async function remove(at, approval) {
     const answer = await step(at, 'delete', {approval});
     if (answer.dropped) return;
+    if (answer.error === WORKING) return back(answer, () => NOT_SENT);
     await back(answer, view => (plain(view) && !view.deletion ? 'Nothing was deleted. Look at the server again before you press once more.'
       : !view || plain(view) || state(view) === 'silent' ? 'We do not know yet if your deletion arrived.' : ''));
   }
@@ -379,7 +388,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     if (paid?.phase === 'extension_needs_funding') {
       const box = el(parent, 'section', '', 'step');
       el(box, 'h2', 'A part is still missing');
-      el(box, 'p', `Your payment is in your balance, and ${sats(paid.deposit_sats)} sats more are needed.`);
+      el(box, 'p', `Your balance does not cover the added time yet: ${sats(paid.deposit_sats)} sats more are needed.`);
       button(el(parent, 'div', '', 'sticky-cta'), 'Pay the rest', at => pay(at, {another_deposit: true}), {name: 'primary'});
       return;
     }
