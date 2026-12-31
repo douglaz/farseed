@@ -182,8 +182,10 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   const phaseOpen = ['approved', 'funding', 'unknown', 'order_not_found', 'refused', 'not_on_sale', 'terms_changed', 'operation', 'first_contact'];
   const phaseSent = ['unknown', 'order_not_found', 'operation', 'first_contact'];
   const saved = machine => report.poc_targets?.some(server => server.machine === machine);
-  // The vault names no servers while it checks its saved work.
-  const waitingServer = () => report.poc_targets && status.machines?.find(server => !saved(server.machine))?.machine;
+  // The vault names no servers while it checks its saved work, and also when it has none.
+  const resting = () => ['suspended', 'reconciling', 'ended'].includes(report.lifecycle_state);
+  const waitingServer = () => resting() ? undefined
+    : status.machines?.find(server => !saved(server.machine))?.machine;
   const name = () => status.approval?.machine ?? answer?.endpoint?.machine ?? waitingServer();
   // An order that was approved and has no saved server yet. `left`: the person is choosing again.
   const running = () => Boolean(settings && ready) && (activating || (phaseOpen.includes(status.phase)
@@ -1142,7 +1144,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         if (absent) asksOld = Boolean(store.restored);
         absent = false;
       }
-      const now = store.state === 'unlocked' && !ceremony && !['suspended', 'reconciling', 'ended'].includes(store.lifecycle_state);
+      const now = store.state === 'unlocked' && !ceremony && !resting();
       if (store.state !== 'unlocked' && ready) {
         drop();
         // A lock forgets everything here but the fact that a new balance was not saved.

@@ -74,7 +74,12 @@ export function rentalKit({q, check, message, posted, settled, base, send, scree
     }
   };
   let last;
-  const report = (more = {}) => (last = {...base(), provider_configuration: {recorded: true, paid_relay: 'wss://relay.example/', paid_relay_index: 0}, setup: [], ...more});
+  // As the vault does, the report names no list of servers when there is none.
+  const report = (more = {}) => {
+    last = {...base(), provider_configuration: {recorded: true, paid_relay: 'wss://relay.example/', paid_relay_index: 0}, setup: [], ...more};
+    if (!last.poc_targets?.length) delete last.poc_targets;
+    return last;
+  };
   // The settings have arrived, and the vault opens.
   const open = async (more = {}) => {
     await settled();
@@ -1028,7 +1033,7 @@ export const rentalScenarios = {
     expect('home', 'a deletion does not call the person back');
   },
   // A paid time that is over stands on Home, first in the list, whatever this phone last read on the server itself.
-  async rentalHomeLabel({check, serve, settled, message, posted, iso, running, twoServers}) {
+  async rentalHomeLabel({check, serve, settled, message, send, posted, iso, running, twoServers}) {
     const {reads, show} = await twoServers();
     // The page asks one server at a time.
     const heard = new Set(), next = () => posted().map(item => item.request?.server_health).find(item => item && !heard.has(item.request));
@@ -1046,6 +1051,12 @@ export const rentalScenarios = {
     const rows = [...document.querySelectorAll('#m2-home-machines [data-machine-name]')], over = rows.find(row => row.dataset.machineName === 'server-2');
     check(over.querySelector('.pill').textContent === 'Paid time is over' && !over.querySelector('.meter'), `the health hides the rental: ${over.innerText}`);
     check(rows[0] === over, `the most urgent is not first: ${rows[0].innerText}`);
+    // While the vault checks its saved work it names no servers. That does not make a saved one an open order.
+    for (const lifecycle_state of ['suspended', 'reconciling', 'ended']) {
+      send({state: 'unlocked', lifecycle_state, seed_backup_stage: 'inactive'});
+      await settled();
+      check(!/Purchase in progress/.test(document.querySelector('#m2-home-machines').textContent), `${lifecycle_state}: a saved server is called an open order`);
+    }
   },
   // The details for the provider name the server of the page they stand on, not an order that is under way.
   async rentalDetails({open, says, check, press, world, account, running, owned, openServer, offer}) {
