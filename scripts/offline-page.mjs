@@ -6,7 +6,7 @@ import {spawn} from 'node:child_process';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-export const uiModules = ['recipes', 'goals', 'diagnostics', 'pairing', 'connect', 'workspace', 'voice'];
+export const uiModules = ['recipes', 'goals', 'diagnostics', 'pairing', 'connect', 'provider', 'workspace', 'voice'];
 
 // The modules a page fetches before it runs: what boot.js imports, and what those import.
 async function importedModules() {

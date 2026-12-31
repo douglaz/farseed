@@ -135,6 +135,15 @@ approval. The file is ignored, never committed and never copied into `dist/serve
 supplies it beside the deployed page and records it in its deployment hash manifest. No example
 file lives under `www/`. The page CSP is unchanged.
 
+A second server provider, one with a prepaid balance, is named by optional fields. All of the
+first five are needed: `provisiond_origin` (an HTTPS origin), `provisiond_name` (its name on the
+page, at most 60 characters), `provisiond_terms` (an HTTPS link), `provisiond_contact` (how a person
+reaches it, at most 200 characters) and `provisiond_account` (the provider account whose sizes are
+offered). `provisiond_headroom_sats` is what an order may cost above the expected price, 1,000 sat
+without it. An origin that
+is no HTTPS origin makes the whole file invalid, as the other addresses do. If another of the five
+is missing or unusable, the page shows nothing of this provider and asks it nothing.
+
 ## Accepted specification departures
 
 This lite path deliberately departs from **ARC-31a, ADR-0028, CNF-69, CNF-70 and STA-16**:

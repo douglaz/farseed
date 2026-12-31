@@ -1,0 +1,1001 @@
+// Renting from a provider that keeps a prepaid balance: the person pays into the balance, and the
+// server is paid from it. The page's settings must name that provider completely; without them
+// nothing here is drawn and nothing is sent.
+
+const RENTAL_SECONDS = 30 * 24 * 3600;
+// Room above the expected price for a bitcoin price that moves before the order. The settings can
+// name another number; how much is right is still an open question.
+const HEADROOM_SATS = 1000;
+const LOGIN_USER = 'root';
+// How long the relay's word that the pass has a free place counts as fresh.
+const RELAY_FRESH_MS = 60000;
+const ANSWER_LIMIT_MS = 120000;
+// How long to wait before asking again. An answer that is not here waits for a press.
+const PACE = {paying: 15000, ordered: 5000, contact: 3000, unknown: 15000};
+
+export const providerFields = ['provisiond_name', 'provisiond_terms', 'provisiond_contact', 'provisiond_account', 'provisiond_headroom_sats'];
+
+// The provider the settings name, or null when a field is missing or unusable.
+export function providerSettings(value) {
+  const line = (text, most) => typeof text === 'string' && text.trim() === text && text.length > 0 && text.length <= most && !/[\x00-\x1f\x7f-\x9f]/.test(text);
+  const headroom = value.provisiond_headroom_sats ?? HEADROOM_SATS;
+  try {
+    const terms = new URL(value.provisiond_terms), origin = new URL(value.provisiond_origin);
+    if (terms.protocol !== 'https:' || terms.username || terms.password || origin.protocol !== 'https:') return null;
+    if (!line(value.provisiond_terms, 2048) || !line(value.provisiond_name, 60) || !line(value.provisiond_contact, 200)) return null;
+    if (typeof value.provisiond_account !== 'string' || !/^[A-Za-z0-9._-]{1,64}$/.test(value.provisiond_account)) return null;
+    if (!Number.isSafeInteger(headroom) || headroom < 0 || headroom > 1000000) return null;
+    return {origin: origin.origin, name: value.provisiond_name, terms: terms.href, contact: value.provisiond_contact,
+      account: value.provisiond_account, headroom};
+  } catch { return null; }
+}
+
+const places = {nbg1: 'Nuremberg, Germany', fsn1: 'Falkenstein, Germany', hel1: 'Helsinki, Finland', ash: 'Ashburn, USA', hil: 'Hillsboro, USA', sin: 'Singapore'};
+const regionName = region => places[region] ?? region;
+const system = image => {
+  const [, name, version] = image.match(/^([a-z]+)-(\d[\d.]*)$/) ?? [];
+  return name ? `${name[0].toUpperCase()}${name.slice(1)} ${version}` : image;
+};
+const sats = amount => amount.toLocaleString('en-US');
+const size = ({name, size}, memory = 'RAM') => [
+  size?.cpus && `${size.cpus} CPU${size.cpus === 1 ? '' : 's'}`,
+  size?.memory_gb && `${size.memory_gb} GB ${memory}`,
+  size?.disk_gb && `${size.disk_gb} GB disk`,
+].filter(Boolean).join(' · ') || name;
+const bytes = amount => amount >= 1e12 ? `${Number((amount / 1e12).toFixed(1))} TB` : `${Number((amount / 1e9).toFixed(1))} GB`;
+const clock = at => {
+  const when = new Date(at), today = when.toDateString() === new Date().toDateString();
+  return when.toLocaleString([], today ? {hour: '2-digit', minute: '2-digit'} : {dateStyle: 'medium', timeStyle: 'short'});
+};
+const cardKey = (offer, region) => JSON.stringify([offer.id, region]);
+
+export function createProvider({post, workspace, relay, showInvoice, weakPassphrase}) {
+  const id = name => document.getElementById(name);
+  let settings;
+  let report = {};
+  let ready = false;
+  // Requests of an earlier unlock or a hidden page are dropped: nothing they say is used.
+  let epoch = 0;
+  let stale = true;
+  let status = {};
+  let cards = [];
+  let missing;
+  let listed = false;
+  let chosen;
+  // A new account that the vault does not hold yet, and its recovery code while it is on the screen.
+  let pending;
+  let code;
+  let unsaved = false;
+  let step;
+  let order;
+  let answer;
+  let balance;
+  let activating = false;
+  let mine = false;
+  let left = false;
+  let busy = false;
+  let landed = false;
+  // What the relay confirmed, each for one pass: a free place, and one server's address.
+  let free = {at: 0};
+  let registered = {};
+  // The step a failed press repeats, when the order itself has nothing to ask yet.
+  let retry;
+  let note = '';
+  let timer;
+  let wake;
+  let loop = Promise.resolve();
+  let nameTyped = false;
+  const slots = {};
+  const painted = new Map();
+  const open = new Map();
+  let queue = Promise.resolve();
+
+  // The worker takes one of these requests at a time.
+  function ask(action, values = {}) {
+    const mark = epoch;
+    const turn = queue.then(() => mark !== epoch || document.hidden ? {dropped: true} : new Promise(resolve => {
+      const request = crypto.randomUUID();
+      const limit = setTimeout(() => receive({request, error: 'timeout'}), ANSWER_LIMIT_MS);
+      open.set(request, value => { clearTimeout(limit); resolve(value); });
+      post({provisiond: {origin: settings.origin, ask: {action, ...values}, request}});
+    }));
+    queue = turn.then(() => {});
+    return turn;
+  }
+  function receive({request, ...value}) {
+    const settle = open.get(request);
+    open.delete(request);
+    settle?.(value);
+  }
+  function drop() {
+    epoch++;
+    stale = true;
+    pause();
+    relay.drop();
+    for (const request of [...open.keys()]) receive({request, dropped: true});
+  }
+
+  const el = (parent, tag, text = '', name = '') => {
+    const node = document.createElement(tag);
+    if (text) node.textContent = text;
+    if (name) node.className = name;
+    parent.append(node);
+    return node;
+  };
+  const button = (parent, text, act, {name = '', off = false} = {}) => {
+    const node = el(parent, 'button', text, name);
+    node.type = 'button';
+    node.dataset.off = off ? 'yes' : '';
+    node.addEventListener('click', () => press(act));
+    return node;
+  };
+  // One press at a time, after the question that is already under way. The focus stays on the pressed
+  // button, or goes to the heading of what took its place.
+  async function press(act) {
+    if (busy || !ready) return;
+    const mark = epoch, from = document.activeElement, part = from?.closest('[data-rental-part]');
+    busy = true;
+    note = '';
+    pause();
+    draw();
+    await loop;
+    try { if (mark === epoch) await act(); } finally {
+      busy = false;
+      draw();
+      if (part && !part.hidden && document.activeElement === document.body) {
+        if (from.isConnected) from.focus({preventScroll: true});
+        else focusHeading(part);
+      }
+      if (timer === undefined && (!answer || paceOf(answer))) again(PACE.ordered);
+    }
+  }
+  function focusHeading(part) {
+    const heading = part.querySelector('h2');
+    if (!heading) return;
+    heading.tabIndex = -1;
+    heading.focus({preventScroll: true});
+  }
+
+  const phaseOpen = ['approved', 'funding', 'unknown', 'order_not_found', 'refused', 'not_on_sale', 'terms_changed', 'operation', 'first_contact'];
+  const phaseSent = ['unknown', 'order_not_found', 'operation', 'first_contact'];
+  const saved = machine => report.poc_targets?.some(server => server.machine === machine);
+  // The vault names no servers while it checks its saved work.
+  const waitingServer = () => report.poc_targets && status.machines?.find(server => !saved(server.machine))?.machine;
+  const name = () => status.approval?.machine ?? answer?.endpoint?.machine ?? waitingServer();
+  // An order that was approved and has no saved server yet. `left`: the person is choosing again.
+  const running = () => Boolean(settings && ready) && (activating || (phaseOpen.includes(status.phase)
+    && Boolean(status.phase === 'first_contact' ? waitingServer() : status.approval || status.phase !== 'funding')));
+  const isOpen = () => running() && !left;
+  const sent = () => running() && phaseSent.includes(status.phase);
+  const otherOpen = () => Boolean(report.procurement?.phase && report.procurement.phase !== 'handed_off');
+
+  async function readStatus() {
+    const got = await ask('status');
+    if (got.dropped) return false;
+    if (got.error) {
+      // The vault is busy with something else for a moment.
+      timer = setTimeout(refresh, 3000);
+      return false;
+    }
+    status = got;
+    pending = unsaved ? undefined : got.enrollment_id;
+    return true;
+  }
+  async function refresh() {
+    if (!await readStatus()) return;
+    // An open order is what a person comes back for, as with the other provider.
+    if (!landed && isOpen() && !otherOpen() && ['home', 'ai-chat'].includes(workspace.view())) show();
+    landed = true;
+    draw();
+    again(0);
+  }
+  function show() {
+    mine = true;
+    workspace.showRental(name());
+  }
+  function pause() {
+    clearTimeout(timer);
+    timer = undefined;
+  }
+  function again(wait) {
+    pause();
+    if (isOpen() && !step) timer = setTimeout(() => {
+      timer = undefined;
+      if (!busy) loop = go();
+    }, wait);
+  }
+
+  // One step of the order. It pays nothing and never orders twice: the worker decides both.
+  async function go(extra = {}) {
+    pause();
+    if (!isOpen()) return;
+    retry = undefined;
+    const got = activating ? await ask('activate', extra) : await advance(extra);
+    if (got.dropped || !await readStatus()) return;
+    // The invoice stays on the screen while the provider wants fewer questions: the next one waits until then.
+    if (got.phase === 'rate_limited' && answer && kind(answer) === 'paying' && !(status.last_invoice?.credited_sats > 0)) {
+      again(Math.min(Math.max(retryAt(got) - Date.now(), PACE.paying), 0x7fffffff));
+      return;
+    }
+    answer = got;
+    if (activating && Number.isSafeInteger(got.available_sats)) {
+      activating = false;
+      answer = undefined;
+      await choose();
+      return;
+    }
+    const sort = kind(got);
+    if (['sold_out', 'not_on_sale', 'terms', 'failed'].includes(sort)) {
+      balance = await ask('read', {request: {read: 'balance'}});
+      if (sort === 'terms') await load();
+    }
+    if (got.phase === 'pinned' && saved(got.target.machine)) {
+      answer = undefined;
+      const seen = mine && workspace.view() === 'rent-pay';
+      mine = false;
+      workspace.handOverRental(got.target.machine, seen);
+      return;
+    }
+    draw();
+    if (paceOf(got)) again(paceOf(got));
+  }
+  // The registration of a paid server is tried again by itself while the relay does not answer.
+  const paceOf = got => PACE[kind(got)] ?? (got.phase === 'relay_refused' && got.endpoint && got.pass.status === 'unavailable' ? 10000 : undefined);
+  async function advance(extra) {
+    const machine = name(), mark = epoch, dropped = {dropped: true};
+    const send = relay => ask('advance', {...(machine && {machine}), ...extra, ...(relay && {relay})});
+    let got = await send(registered.machine === machine && registered.pass ? {registered: registered.pass}
+      : Date.now() - free.at < RELAY_FRESH_MS ? {checked: free.pass} : undefined);
+    if (got.phase === 'relay_check') {
+      const pass = await relay.check(status.approval.relay);
+      if (mark !== epoch) return dropped;
+      if (pass.status !== 'active' || !(pass.remaining > 0)) return {phase: 'relay_refused', pass};
+      free = {pass: got.pass, at: Date.now()};
+      got = await send({checked: got.pass});
+    }
+    if (got.phase === 'relay_registration') {
+      const {pass, endpoint} = got;
+      const told = await relay.record(endpoint.relay, endpoint.machine);
+      const why = told.status === 'refused' ? {...await relay.check(endpoint.relay), refused: true} : told;
+      if (mark !== epoch) return dropped;
+      if (told.status !== 'recorded') return {phase: 'relay_refused', endpoint, pass: why};
+      registered = {machine: endpoint.machine, pass};
+      got = await send({registered: pass});
+    }
+    return got;
+  }
+
+  // What an answer means for the page: one word for each screen.
+  const reasonOf = got => typeof got.refused === 'object' ? got.refused?.reason : got.refused;
+  function kind(got) {
+    const reason = reasonOf(got);
+    const refusal = reason && (typeof reason === 'string' ? reason : Object.keys(reason)[0]);
+    if (refusal === 'sold_out') return 'sold_out';
+    if (['suspended', 'account_unavailable'].includes(refusal)) return 'blocked';
+    if (refusal === 'halted') return 'paused';
+    if (['rate_limited', 'ceiling_exceeded', 'open_deposit_limit'].includes(refusal)) return refusal;
+    if (['cap_too_low', 'insufficient_balance'].includes(refusal)) return 'terms';
+    if (['offer_unavailable', 'ordering_unsupported'].includes(refusal)) return 'not_on_sale';
+    if (refusal || got.error) return 'silent';
+    if (got.accepted) return 'ordered';
+    if (got.phase === 'funding') {
+      const {deposit} = got;
+      if (deposit.credited_sats > 0) return 'paying';
+      if (deposit.gate === 'solvency') return 'paused';
+      if (got.above_approval) return 'invoice_large';
+      if (deposit.expired) return 'invoice_expired';
+      return deposit.lightning.invoice ? 'paying' : 'invoice_missing';
+    }
+    if (got.phase === 'failed') return got.operation?.failure === 'sold_out' ? 'sold_out' : got.operation?.failure === 'tenant_suspended' ? 'blocked' : 'failed';
+    if (got.phase === 'first_contact') {
+      return ['host-introduction-expired', 'host-certificate-refused'].includes(got.status?.refused) ? 'identity' : 'contact';
+    }
+    if (got.phase === 'unknown' || (got.unknown && status.phase === 'unknown')) return 'unknown';
+    if (got.unknown || got.retry_at_ms && !got.phase) return got.retry_at_ms > Date.now() ? 'rate_limited' : 'invoice_missing';
+    return {no_network: 'silent', operation: 'ordered', machine: 'ordered', terms_changed: 'terms', activation_minimum_changed: 'terms',
+      relay_changed: 'relay_changed', order_disposed: 'relay_changed', not_activated: 'minimum'}[got.phase] ?? got.phase ?? 'silent';
+  }
+  const retryAt = got => got.retry_at_ms ?? (got.refused?.observed_at_ms ?? Date.now()) + (Object.values(reasonOf(got) ?? {})[0]?.retry_after_ms ?? 60000);
+
+  // The sizes that can be bought now, cheapest first.
+  async function load() {
+    const got = await ask('read', {request: {read: 'offers', provider: settings.account}, ...(pending && {enrollment_id: pending})});
+    if (got.dropped) return;
+    const found = [];
+    for (const offer of got.offers ?? []) {
+      if (offer.sold_out || !offer.image || offer.min_runway_seconds > RENTAL_SECONDS) continue;
+      const price = await ask('quote', {offer, runway_seconds: RENTAL_SECONDS, headroom_sats: settings.headroom});
+      if (price.dropped) return;
+      if (Number.isSafeInteger(price.maximum_sats)) for (const region of offer.regions) found.push({key: cardKey(offer, region), offer, region, total: price.maximum_sats});
+    }
+    cards = found.sort((a, b) => a.total - b.total);
+    missing = got.offers ? undefined : got;
+    listed = true;
+    if (!cards.some(card => card.key === chosen)) chosen = undefined;
+    // An answer about the account changes what the vault knows of it.
+    if (missing) await readStatus();
+  }
+  const canList = () => Boolean(settings && ready && (pending || (status.account && !status.closed)));
+  // Back to the sizes, with the order left as it is until another one is approved.
+  async function choose() {
+    left = true;
+    answer = undefined;
+    step = undefined;
+    mine = false;
+    listed = false;
+    workspace.browseRentals();
+  }
+  async function reapprove() {
+    const {offer, region} = status.approval ?? order?.card ?? {};
+    await load();
+    const card = offer && cards.find(card => card.key === cardKey(offer, region));
+    if (!card) {
+      note = 'This size is not for sale right now.';
+      return choose();
+    }
+    review(card);
+  }
+  function review(card) {
+    chosen = card.key;
+    order = {card, machine: freeName()};
+    nameTyped = false;
+    answer = undefined;
+    step = undefined;
+    left = true;
+    mine = true;
+    workspace.reviewRental();
+    readBalance();
+  }
+  async function readBalance() {
+    if (!status.account || status.closed) return;
+    const got = await ask('read', {request: {read: 'balance'}});
+    if (got.dropped) return;
+    balance = got;
+    if (order && got.activation_minimum_sats > order.card.total) order.minimum = got.activation_minimum_sats;
+    draw();
+  }
+  function freeName() {
+    const used = new Set([...(report.setup ?? []).map(row => row.entry?.machine), ...(report.poc_targets ?? []).map(server => server.machine),
+      ...(report.tasks ?? []).map(task => task.machine), ...(report.sessions ?? []).flatMap(session => session.bound_set ?? []),
+      report.procurement?.machine, ...(status.machines ?? []).map(server => server.machine), ...(order?.refused ?? [])]);
+    let number = 1;
+    while (used.has(`server-${number}`)) number++;
+    return `server-${number}`;
+  }
+
+  // The press on the review. A new balance shows its recovery code first; nothing is approved before that is saved.
+  async function approve() {
+    order = {...order, relay: relay.url()};
+    if (!pending && status.recovery_confirmed) return place();
+    await showCode();
+  }
+  async function showCode() {
+    if (pending) {
+      const got = await ask('show_recovery', {enrollment_id: pending});
+      if (got.dropped) return;
+      if (!got.recovery) return forget();
+      code = got.recovery;
+    }
+    step = 'code';
+    mine = true;
+    workspace.showRental(order?.machine);
+  }
+  // The code was on the screen once and is gone: the account cannot be used without it.
+  function forget() {
+    code = pending = step = undefined;
+    unsaved = true;
+    mine = false;
+    if (workspace.view() === 'rent-pay') workspace.browseRentals();
+  }
+  async function codeSaved() {
+    const got = await ask('confirm_recovery_saved', pending ? {enrollment_id: pending} : {});
+    if (got.dropped) return;
+    if (!got.confirmed) {
+      if (pending) return forget();
+      note = 'The provider did not answer. Nothing was approved. Press again.';
+      return;
+    }
+    code = pending = undefined;
+    if (!await readStatus()) return;
+    step = undefined;
+    if (!order) return activate();
+    await place();
+  }
+  function activate() {
+    activating = true;
+    left = false;
+    answer = undefined;
+    show();
+    return go();
+  }
+  async function place() {
+    const {card, machine} = order;
+    balance = await ask('read', {request: {read: 'balance'}});
+    if (balance.dropped) return;
+    // A first payment above the approved total is approved with its number in sight.
+    if (balance.activation_minimum_sats > card.total && order.minimum !== balance.activation_minimum_sats) {
+      order.minimum = balance.activation_minimum_sats;
+      note = 'The provider asks for a larger first payment. Check the price again.';
+      return workspace.reviewRental();
+    }
+    const got = await ask('approve', {plan: {offer: card.offer, machine, relay: order.relay, user: LOGIN_USER, region: card.region,
+      runway_seconds: RENTAL_SECONDS, max_commitment_sats: card.total, acknowledge_purchase: true, approve_maintained_access: true}});
+    if (got.dropped) return;
+    if (got.phase === 'name_already_used') {
+      order.refused = [...(order.refused ?? []), machine];
+      order.machine = freeName();
+      if (!nameTyped && order.refused.length < 20) return place();
+      nameTyped = false;
+      note = `The name ${machine} was used before. Farseed suggests ${order.machine}.`;
+      return workspace.reviewRental();
+    }
+    if (got.phase === 'approved') {
+      if (!await readStatus()) return;
+      answer = undefined;
+      left = false;
+      registered = {};
+      mine = true;
+      workspace.approveRental(machine);
+      return go();
+    }
+    if (['terms_changed', 'not_on_sale'].includes(got.phase)) {
+      const before = order.card;
+      await load();
+      const now = cards.find(card => card.key === before.key);
+      if (!now) {
+        note = 'This size is not for sale right now. Nothing was bought.';
+        return choose();
+      }
+      order = {...order, card: now};
+      note = 'The offer changed. Check it again.';
+      return workspace.reviewRental();
+    }
+    answer = got;
+    retry = place;
+    workspace.showRental(machine);
+  }
+
+  async function enrol(field, problem) {
+    const invitation = field.value.trim();
+    if (!invitation) { note = {[problem]: 'Enter your invitation code.'}; return; }
+    const got = await ask('enrol', {invitation, ...(status.closed && {replace_closed: true})});
+    if (got.dropped) return;
+    if (!got.enrollment_id) {
+      note = {[problem]: got.phase === 'invitation_refused'
+        ? 'This code is not valid or was already used. Check it, or ask the person who gave it to you for a new one.'
+        : 'The provider did not answer. Try again: your code still works.'};
+      return;
+    }
+    field.value = '';
+    unsaved = false;
+    pending = got.enrollment_id;
+    missing = undefined;
+    listed = false;
+    order = undefined;
+    id('tau-step-machine-fold').open = false;
+    if (workspace.view() !== 'rent-server') workspace.browseRentals();
+  }
+  async function openBalance(field, problem) {
+    const recovery = field.value.trim();
+    if (!recovery) { note = {[problem]: 'Enter the recovery code of your balance.'}; return; }
+    const got = await ask('restore', {recovery});
+    if (got.dropped) return;
+    if (!got.restored) {
+      note = {[problem]: got.phase === 'recovery_rejected'
+        ? `This code does not open a balance at ${settings.name}. Check it for missing characters.`
+        : 'The provider did not answer. Try again.'};
+      return;
+    }
+    field.value = '';
+    pending = undefined;
+    unsaved = false;
+    answer = missing = undefined;
+    listed = false;
+    if (!await readStatus()) return;
+    if (isOpen()) { show(); again(0); } else await choose();
+  }
+  const details = () => [`Provider: ${settings.name}`, `Server: ${name() ?? 'unavailable'}`,
+    `Server at the provider: ${status.machines?.find(server => server.machine === name())?.vendor_id ?? 'unavailable'}`,
+    `Order: ${answer?.operation?.id ?? answer?.accepted?.id ?? 'unavailable'}`, `Payment request: ${status.last_invoice?.id ?? 'unavailable'}`,
+    `Time: ${new Date().toISOString()}`].join('\n');
+
+  // ---- Screens. Each is described first and drawn only when its words change, so that a field keeps its text and focus.
+  function paint(slot, words, build) {
+    const key = JSON.stringify(words);
+    if (painted.get(slot) === key) return;
+    const focused = slot.contains(document.activeElement);
+    const typed = new Map([...slot.querySelectorAll('input')].map(field => [field.id, field.type === 'checkbox' ? field.checked : field.value]));
+    painted.set(slot, key);
+    slot.replaceChildren();
+    build();
+    for (const field of slot.querySelectorAll('input')) {
+      if (typed.has(field.id)) field[field.type === 'checkbox' ? 'checked' : 'value'] = typed.get(field.id);
+    }
+    if (focused && !busy) focusHeading(slot);
+  }
+  const money = () => Number.isSafeInteger(balance?.available_sats) ? balance.available_sats : undefined;
+  const kept = () => money() ? `Your ${sats(money())} sats are in your balance.` : 'What you paid is in your balance.';
+
+  function invitation(parent, prefix) {
+    const label = el(parent, 'label', prefix === 'm16-fold' ? 'Invitation code for another provider ' : 'Invitation code ');
+    const field = el(label, 'input');
+    field.id = `${prefix}-code`;
+    field.autocomplete = 'off';
+    field.spellcheck = false;
+    field.setAttribute('autocapitalize', 'none');
+    button(parent, 'Use code', () => enrol(field, prefix));
+    problem(parent, prefix);
+  }
+  function recoveryField(parent, prefix) {
+    const label = el(parent, 'label', 'Recovery code of the balance ');
+    const field = el(label, 'input');
+    field.id = `${prefix}-code`;
+    field.type = 'password';
+    field.autocomplete = 'off';
+    button(parent, prefix === 'm16-closed' ? 'Open balance with its code' : 'Open balance', () => openBalance(field, prefix));
+    problem(parent, prefix);
+  }
+  function problem(parent, prefix) {
+    const line = el(parent, 'p', note?.[prefix] ?? '', 'step-error');
+    line.setAttribute('role', 'alert');
+  }
+
+  // What stopped, in one sentence, and the one next step.
+  function trouble(got) {
+    const again = act => () => (act ?? retry ?? (workspace.view() === 'rent-server' ? load : go))();
+    const other = ['Choose another server', choose];
+    const {approval} = status;
+    switch (kind(got)) {
+      case 'sold_out': return {title: 'This size has just sold out', text: [`Nothing was bought. ${kept()}`], main: other,
+        more: got.phase === 'failed' ? [['Try this size again', reapprove]] : [['Try this size again', () => go({retry_sold_out: true})]]};
+      case 'not_on_sale': return {title: 'This size is not for sale right now', text: [`Nothing was bought. ${kept()}`], main: other,
+        more: [['Look again', status.phase === 'refused' ? reapprove : () => go()]]};
+      case 'terms': {
+        const card = approval && cards.find(card => card.key === cardKey(approval.offer, approval.region));
+        if (!card) return {title: 'The offer changed', text: [`Nothing is ordered yet. ${kept()}`], main: other};
+        const [was, is] = [approval.offer, card.offer].map(offer => `${size(offer)} · ${system(offer.image)}`);
+        return {title: was === is ? 'The price changed while you were paying' : 'The offer changed',
+          text: [...(was === is ? [] : [`It was: ${was}`, `It is now: ${is}`]),
+            `It was at most ${sats(approval.max_commitment_sats)} sats and is now at most ${sats(card.total)} sats for 30 days. Nothing is ordered yet. ${kept()}`],
+          main: [was === is ? 'Approve the new price' : 'Look at the new offer', () => review(card)], more: [other]};
+      }
+      case 'invoice_expired': return {title: 'This invoice has expired', text: ['If you already paid it, wait and do not pay again: a late payment still goes into your balance.'],
+        main: ['Get a new invoice', () => go({another_deposit: true})], more: [['Check again', () => go()]]};
+      case 'invoice_missing': return {title: 'No answer from the provider', text: ['You have no invoice yet, so there is nothing to pay.'],
+        main: ['Ask for an invoice again', () => go({another_deposit: true})]};
+      case 'invoice_large': return {title: 'You need a smaller invoice now', text: [`The open invoice is for ${sats(got.deposit.requested_sats)} sats, but this order needs less. If you already paid it, wait: it goes into your balance.`],
+        main: ['Get a smaller invoice', () => go({another_deposit: true})], more: [['Check again', () => go()]]};
+      case 'unknown': return {title: 'We do not know yet if your order arrived', text: ['Farseed is asking the provider. It will not order a second time by itself. Your payment is in your balance or in this server.'],
+        hint: `Last asked at ${clock(Date.now())}`, more: [['Look at other servers', choose]]};
+      case 'order_not_found': return {title: 'The provider shows no order from you', text: [
+        `Farseed looked through all your orders and servers there at ${clock(got.observed_at_ms)}. You can order again. Farseed looks once more before it orders, and takes the first order if it is there.`,
+        'The first order may still turn up later. Then you have two servers, both paid from your balance. No more than your balance can be spent.'],
+        more: [['Order again', async () => {
+          const done = await ask('dispose_order', {order_key: got.order_key});
+          if (done.dropped) return;
+          if (done.error) return go();
+          if (await readStatus()) await reapprove();
+        }], ['Keep checking', () => go()]]};
+      case 'failed': return {title: 'The provider could not create the server', text: [`Nothing was bought. ${kept()}`], main: ['Choose a server', choose]};
+      case 'paused': return {title: 'The provider is not selling right now', text: ['Your balance stays as it is. Farseed looks again when you open this page.'],
+        main: ['Look again', again(status.phase === 'refused' ? reapprove : undefined)]};
+      case 'rate_limited': case 'ceiling_exceeded': case 'open_deposit_limit': {
+        const at = retryAt(got), text = {rate_limited: 'The provider asks us to wait', ceiling_exceeded: 'You have reached the provider’s spending limit for now',
+          open_deposit_limit: 'You have too many open invoices'}[kind(got)];
+        const early = at > Date.now();
+        clearTimeout(wake);
+        if (early) wake = setTimeout(draw, Math.min(at - Date.now() + 200, 0x7fffffff));
+        return {title: text, text: [early ? `You can try again from ${clock(at)}.` : 'You can try again now.'], main: ['Try again', again(kind(got) === 'open_deposit_limit' ? () => go({another_deposit: true}) : undefined)], off: early};
+      }
+      case 'blocked': return {title: 'The provider has blocked your balance', text: [`Farseed cannot change this. Write to the provider: ${settings.contact}.`], copy: true};
+      case 'credential_rejected': return {title: 'This browser can no longer open your balance',
+        text: ['It was opened somewhere else with its recovery code. If that was not you, open it here again: this shuts the other one out.'], recovery: 'm16-reopen'};
+      case 'closed': return {title: 'Your balance was closed', text: ['The provider closes a balance that is not paid in time. Enter your invitation code to open a new one. It gets a new recovery code, and the old one is of no use any more.',
+        ...(got.invoice_issued === false ? [] : ['An invoice may still be open. Do not pay it any more.'])], invitation: 'm16-again',
+        after: 'Did you pay into it? Then do not open a new one. Use its recovery code.', recovery: 'm16-closed'};
+      case 'identity': return {title: 'Farseed did not connect to this server',
+        text: [`It did not prove in time that it is the server you ordered. Write to the provider: ${settings.contact}.`], copy: true};
+      case 'pinned': return {title: 'Your server is not saved yet', text: ['The connection worked, but this browser has not saved the server. Try again. If this stays, write to the provider.'],
+        main: ['Try again', () => go()], copy: true};
+      case 'gone': return {title: 'This server is gone', text: ['The provider deleted it.'], main: ['Choose a new server', choose]};
+      case 'relay_changed': return {title: 'Check your order again', text: ['Your relay pass changed after you approved this order. Nothing is ordered yet.'], main: ['Check the order', reapprove]};
+      case 'relay_replacement_open': return {title: 'Your relay pass is moving', text: ['You started to replace your relay pass. Finish or cancel that first. Nothing is ordered meanwhile.'],
+        main: ['Open the relay pass', () => workspace.go('home')], more: [['Try again', () => go()]]};
+      case 'relay_refused': {
+        const {pass} = got, full = pass.status === 'active' && !(pass.remaining > 0);
+        const ended = ['expired', 'revoked', 'none', 'pending'].includes(pass.status);
+        const why = full ? 'Your relay pass has no free place for this server.' : ended ? 'Your relay pass is not active any more.'
+          : pass.refused ? 'The relay does not reach this server’s address.' : 'The relay did not answer.';
+        return {title: 'The relay does not let us through yet', text: [`${why} ${got.endpoint ? 'Your server is running and paid; only the connection waits.' : 'Nothing is ordered yet.'}`],
+          main: full || ended ? ['Renew the relay pass', () => workspace.go('home')] : ['Try again', () => go()], more: full || ended ? [['Try again', () => go()]] : []};
+      }
+      case 'silent': return {title: 'The provider does not answer', text: ['Farseed cannot read your balance or your order right now.'], main: ['Try again', again()]};
+      default: return undefined;
+    }
+  }
+  function drawTrouble(parent, scene, bar) {
+    const box = el(parent, 'section', '', 'step');
+    el(box, 'h2', scene.title);
+    for (const line of scene.text) el(box, 'p', line);
+    if (scene.hint) el(box, 'p', scene.hint, 'hint');
+    if (scene.invitation) invitation(box, scene.invitation);
+    const second = scene.after ? el(parent, 'section', '', 'step') : box;
+    if (scene.after) el(second, 'p', scene.after);
+    if (scene.recovery) recoveryField(second, scene.recovery);
+    for (const [text, act] of scene.more ?? []) button(box, text, act);
+    if (scene.copy) copyButton(box, 'Copy details for the provider', details);
+    if (scene.main) button(bar ? el(parent, 'div', '', 'sticky-cta') : box, ...scene.main, {name: bar ? 'primary' : '', off: scene.off});
+  }
+  function copyButton(parent, text, value) {
+    const node = el(parent, 'button', text);
+    node.type = 'button';
+    const said = el(parent, 'span', '', 'sr-only');
+    said.setAttribute('role', 'status');
+    node.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(value()); node.textContent = said.textContent = 'Copied'; }
+      catch { node.textContent = said.textContent = 'Copy unavailable'; }
+    });
+  }
+
+  // The sizes, or what stands in their place.
+  function drawShop() {
+    const settled = !sent();
+    const scene = !settled ? undefined : unsaved && !status.account ? {title: 'Your balance was not opened',
+      text: ['The page was closed before you saved its code. Nothing was paid, and your invitation code still works. Enter it again.'], invitation: 'm16-unsaved'}
+      : status.closed && !pending ? trouble({phase: 'closed', invoice_issued: status.invoice_issued})
+      : missing?.phase === 'not_activated' ? undefined : missing && trouble(missing);
+    const minimum = settled && !scene && missing?.phase === 'not_activated' ? missing.activation_minimum_sats : undefined;
+    const shown = settled && !scene && canList() ? cards : [];
+    const picked = shown.find(card => card.key === chosen);
+    // The other provider's offers stay choosable beside these.
+    const others = !otherOpen() && [...id('tau-provider-offer').options].some(option => option.value && !option.disabled);
+    document.body.dataset.rental = otherOpen() ? 'only' : picked ? 'chosen' : shown.length ? 'beside' : '';
+    const bar = shown.length > 0 && Boolean(picked || !others);
+    const text = typeof note === 'string' ? note : '';
+    paint(slots.shop, [scene, minimum, note, chosen, bar, settled, listed, others, canList(), shown.map(card => [card.key, card.total, card.offer.size])], () => {
+      if (text) el(slots.shop, 'p', text).setAttribute('role', 'status');
+      if (!settled) {
+        const box = el(slots.shop, 'section', '', 'step');
+        el(box, 'h2', `Your order at ${settings.name} is still open`);
+        el(box, 'p', 'It is not known yet how it ended, and it may be billing.');
+        button(box, 'Show the order', () => { left = false; show(); return go(); });
+        return;
+      }
+      if (scene) return drawTrouble(slots.shop, scene, false);
+      if (minimum !== undefined) {
+        const box = el(slots.shop, 'section', '', 'step');
+        el(box, 'h2', 'Open your balance first');
+        el(box, 'p', `${settings.name} shows its servers and prices only after a first payment. It stays in your balance and counts towards your server. It is never paid out.`);
+        el(box, 'p', `${sats(minimum)} sats`, 'pay-amount');
+        el(box, 'p', 'First payment · you pay the rest when you order', 'pay-meta');
+        button(box, `Go to the payment of ${sats(minimum)} sats`, () => { order = undefined; return !pending && status.recovery_confirmed ? activate() : showCode(); });
+        return;
+      }
+      if (!canList()) return;
+      if (!listed) el(slots.shop, 'p', `Loading the servers of ${settings.name}…`, 'hint').setAttribute('role', 'status');
+      else if (!shown.length) {
+        const box = el(slots.shop, 'section', '', 'step');
+        el(box, 'h2', others ? `${settings.name} has no server for sale right now` : 'No server is for sale right now');
+        el(box, 'p', 'All sizes are sold out. This often changes within hours.');
+        button(box, 'Look again', load);
+      }
+      const list = shown.length ? el(slots.shop, 'div', '', 'stack') : undefined;
+      list?.setAttribute('role', 'group');
+      list?.setAttribute('aria-label', `Servers of ${settings.name}`);
+      for (const card of shown) {
+        const node = el(list, 'button', '', 'action-card');
+        node.type = 'button';
+        node.dataset.rentalCard = card.key;
+        node.setAttribute('aria-pressed', String(card.key === chosen));
+        el(node, 'strong', regionName(card.region));
+        el(node, 'span', `${size(card.offer)} · ${system(card.offer.image)}`);
+        el(node, 'span', `${sats(card.total)} sats for 30 days`);
+        node.addEventListener('click', () => pick(card.key));
+      }
+      if (bar) button(el(slots.shop, 'div', '', 'sticky-cta'), 'Continue', () => picked ? review(picked) : void (note = 'Choose a server size first.'), {name: 'primary'});
+    });
+  }
+  function pick(key) {
+    chosen = key;
+    note = '';
+    // One choice at a time over both lists.
+    const select = id('tau-provider-offer');
+    if (key && select.value) {
+      select.value = '';
+      select.dispatchEvent(new Event('input', {bubbles: true}));
+    }
+    draw();
+    if (key) slots.shop.querySelector('[aria-pressed="true"]')?.focus({preventScroll: true});
+  }
+
+  function drawReview() {
+    const {card, minimum} = order;
+    const {offer} = card;
+    const paid = relay.paid();
+    const known = money();
+    const otherLine = otherOpen() ? `Your order for ${report.procurement.machine ?? 'a server'} at the other provider is still open. It may be billing.` : '';
+    const text = typeof note === 'string' ? note : '';
+    paint(slots.review, [card, minimum, known, paid, relay.cost(), otherLine, text], () => {
+      if (text) el(slots.review, 'p', text).setAttribute('role', 'status');
+      if (otherLine) el(slots.review, 'p', otherLine, 'step');
+      const box = el(slots.review, 'section', '', 'step'), list = el(box, 'dl');
+      for (const [term, value] of [
+        ['Server', `${regionName(card.region)} · ${system(offer.image)}`],
+        ['Specs', `${size(offer, 'memory')}${offer.size?.cpus && offer.size.cpus_shared ? ' (shared CPUs)' : ''}`],
+        ['Price', `At most ${sats(card.total)} sats for 30 days of server${relay.cost()}`],
+      ]) { el(list, 'dt', term); el(list, 'dd', value); }
+      if (minimum) el(box, 'p', `You pay ${sats(minimum)} sats, the smallest first payment. The rest stays in your balance.`);
+      else if (known >= card.total) el(box, 'p', `Your balance has ${sats(known)} sats, so there is nothing to pay now.`);
+      else if (known) el(box, 'p', `Your balance has ${sats(known)} sats. You pay only what is missing.`);
+      const rule = el(box, 'p', `You pay into your balance at ${settings.name}, and the server is paid from it. `);
+      el(rule, 'b', 'The balance is never paid out.');
+      rule.append(' What is left over stays there for more time or another server.');
+      const {traffic_bound: bound} = offer;
+      if (bound?.limit_bytes) el(box, 'p', `If the server sends more than ${bytes(bound.limit_bytes)} in one calendar month, the provider deletes it with everything on it.`);
+      else if (bound?.throttled_no_overage_gb) el(box, 'p', `After ${sats(bound.throttled_no_overage_gb)} GB in a month the provider slows the server’s connection down. It costs nothing extra.`);
+      else if (bound === 'unknown') el(box, 'p', 'This offer has a traffic limit that Farseed cannot read. Look it up in the provider’s terms first.');
+      if (paid) el(box, 'p', 'Ordering registers this server’s address with the relay. It takes one of the places of your relay pass.');
+    });
+    paint(slots.approval, [card.key, card.total, offer], () => {
+      const form = el(slots.approval, 'form');
+      const label = el(el(form, 'p'), 'label', 'Machine name ');
+      const field = el(label, 'input');
+      field.id = 'm16-machine';
+      field.required = true;
+      field.maxLength = 64;
+      field.pattern = '[A-Za-z0-9][A-Za-z0-9_\\-]*';
+      field.title = 'Letters, digits, - and _. It starts with a letter or a digit.';
+      field.autocomplete = 'off';
+      field.spellcheck = false;
+      field.setAttribute('autocapitalize', 'none');
+      field.addEventListener('input', () => { nameTyped = true; order.machine = field.value; });
+      el(form, 'small', 'Letters, digits, - and _', 'hint');
+      for (const [name, words] of [
+        ['m16-approve-charge', `I approve buying this server for at most ${sats(card.total)} sats: its size, place, system and time as shown above.`],
+        // The words of the other order's approval: both allow the same access.
+        ['m16-approve-access', id('tau-provider-approve-access').parentElement.textContent],
+      ]) {
+        const label = el(el(form, 'p'), 'label'), box = el(label, 'input');
+        box.type = 'checkbox';
+        box.id = name;
+        box.required = true;
+        label.append(words);
+      }
+      const fold = el(form, 'details');
+      el(fold, 'summary', 'Read terms & limits');
+      const source = el(fold, 'p', `Provider: ${settings.name} · `);
+      const link = el(source, 'a', 'Its terms');
+      link.href = settings.terms;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      for (const line of [
+        'The provider charges for the time the server exists, at the bitcoin price of that moment. So the paid time can end somewhat earlier or later than 30 days. Switching the server off does not save money.',
+        'When the paid time is over, the provider switches the server off and keeps it for a short time. Then it deletes the server and its disk.',
+        'If the provider has no bitcoin price for a long time, it deletes the server, even with time left. Its terms say how long.',
+      ]) el(fold, 'p', line);
+      const submit = el(el(form, 'div', '', 'sticky-cta'), 'button', '', 'primary');
+      submit.id = 'm16-order-button';
+      submit.type = 'submit';
+      // Without its relay pass the button leads there first, also with nothing ticked.
+      submit.addEventListener('click', event => { if (relay.goBuy()) event.preventDefault(); });
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        if (!submit.disabled) press(approve);
+      });
+    });
+    const field = id('m16-machine');
+    if (document.activeElement !== field || !nameTyped) field.value = order.machine;
+    relay.show();
+  }
+  // The order button says what the order waits for: the relay pass comes first, as in the other order.
+  function holdChanged() {
+    const submit = id('m16-order-button');
+    if (!submit || !order || !mine) return;
+    const {held, wait, first} = relay.hold();
+    submit.disabled = busy || held || Boolean(wait);
+    submit.textContent = busy ? 'Saving your approval…' : wait || (first ? 'Buy the relay pass first' : money() >= order.card.total ? 'Order server' : 'Approve and pay');
+  }
+
+  function drawOrder() {
+    const parent = slots.order;
+    let title = payTitle;
+    if (step === 'code') {
+      title = pending ? 'Save this code before you pay' : 'Keep the code of your balance';
+      const weak = weakPassphrase();
+      paint(parent, ['code', Boolean(code), weak, note], () => {
+        if (note) el(parent, 'p', note).setAttribute('role', 'alert');
+        el(parent, 'p', pending ? 'It opens your balance on another phone, or here if this browser loses its data.' : 'You opened this balance with its recovery code. Keep that code: it opens the balance on another phone, or here if this browser loses its data.');
+        if (pending) {
+          const box = el(parent, 'section', '', 'step');
+          const shown = el(box, 'p', code, 'recovery-code');
+          shown.id = 'm16-recovery';
+          copyButton(box, 'Copy', () => code ?? '');
+          el(el(parent, 'p'), 'b', 'It is shown only this once. Farseed does not keep it, and your 12 words do not replace it.');
+        }
+        el(parent, 'p', 'If you lose both this code and the data in this browser, the balance is lost and nobody can open it again.');
+        if (pending) el(parent, 'p', 'If you leave this page before saving, enter your invitation code again. It works until your first payment.', 'hint');
+        let agreed;
+        if (weak) {
+          const box = el(parent, 'section', '', 'step needs-care');
+          el(box, 'p', 'Your vault has no passphrase, or a short one. Anyone who can open this browser, or copy its data, can spend this balance and delete the servers bought with it.');
+          const label = el(box, 'label');
+          agreed = el(label, 'input');
+          agreed.type = 'checkbox';
+          agreed.id = 'm16-weak';
+          label.append('I understand. Go on with this passphrase.');
+        }
+        const next = button(el(parent, 'div', '', 'sticky-cta'), pending ? 'I saved it. Go to payment' : 'I have it. Go on', codeSaved, {name: 'primary', off: weak});
+        agreed?.addEventListener('change', () => {
+          next.dataset.off = agreed.checked ? '' : 'yes';
+          next.disabled = busy || !agreed.checked;
+        });
+      });
+      return title;
+    }
+    const sort = answer ? kind(answer) : 'waiting';
+    const invoice = sort === 'paying' && answer.deposit.lightning.invoice;
+    if (invoice) {
+      const {deposit} = answer;
+      paint(parent, ['pay', deposit.id, invoice], () => {
+        const box = el(parent, 'section', '', 'step');
+        el(box, 'p', `${sats(deposit.requested_sats)} sats`, 'pay-amount');
+        el(box, 'p', `Into your balance at ${settings.name}`, 'pay-meta');
+        showInvoice(box, invoice, Date.parse(deposit.expires_at) / 1000, deposit.requested_sats);
+        if (!activating) button(el(box, 'div'), 'Change order', choose);
+        el(parent, 'p', activating ? 'When the payment arrives, Farseed shows you the servers and their prices.'
+          : 'When the payment arrives, Farseed orders your server by itself. You can close this page. It goes on when you open it again and unlock your vault.');
+        if (deposit.requested_sats > status.approval?.max_commitment_sats) el(parent, 'p', 'This is the smallest first payment. What your server does not need stays in your balance.');
+        el(parent, 'p', 'Money in the balance is never paid out. It pays for servers here.', 'hint');
+      });
+      return title;
+    }
+    const scene = answer && trouble(answer);
+    if (scene) {
+      paint(parent, [scene, note], () => drawTrouble(parent, scene, true));
+      if (activating || ['invoice_expired', 'invoice_missing', 'invoice_large', 'minimum'].includes(sort)) return payTitle;
+      return ['identity', 'pinned'].includes(sort) || ['operation', 'first_contact'].includes(status.phase) ? name() ?? 'Your server' : 'Your order';
+    }
+    title = 'Your server is on its way';
+    const all = [...(status.last_invoice?.credited_sats > 0 ? ['Payment arrived'] : []), 'Server ordered', 'Server is starting', 'Secure connection', 'Your tools'];
+    const now = sort === 'ordered' || (sort === 'waiting' && status.phase === 'operation') ? 'Server is starting'
+      : sort === 'contact' || sort === 'pinned' || (sort === 'waiting' && status.phase === 'first_contact') ? 'Secure connection' : 'Server ordered';
+    const late = sort === 'contact' && Boolean(answer.status);
+    const asking = sort === 'waiting' && !['operation', 'first_contact', 'unknown'].includes(status.phase);
+    if (asking) title = payTitle;
+    paint(parent, ['steps', all, now, late, asking], () => {
+      if (asking) { el(parent, 'p', 'Asking the provider…', 'step').setAttribute('role', 'status'); return; }
+      const list = el(el(parent, 'section', '', 'step'), 'ul', '', 'progress-list');
+      for (const text of all) {
+        const row = el(list, 'li'), at = all.indexOf(text), current = all.indexOf(now);
+        el(row, 'span', text);
+        if (at > current) continue;
+        const pill = el(row, 'span', at < current ? 'Done' : 'Now', 'pill');
+        pill.dataset.tone = at < current ? 'ok' : 'rec';
+      }
+      if (late) el(parent, 'p', 'The server does not answer yet. Farseed keeps trying.', 'hint');
+      el(parent, 'p', 'You can close this page. It goes on when you open it again and unlock your vault.');
+    });
+    return title;
+  }
+
+  const payTitle = 'Pay for your server';
+  function draw() {
+    if (!settings) return;
+    const view = workspace.view();
+    // Leaving the page with the code on it ends its one showing.
+    if (step === 'code' && view !== 'rent-pay') {
+      if (pending) forget();
+      else step = undefined;
+    }
+    const screen = !ready ? '' : view === 'rent-server' ? 'shop' : view === 'rent-confirm' && mine && order ? 'review'
+      : view === 'rent-pay' && mine && (step || answer || isOpen()) ? 'order' : '';
+    // A choice made in the other list ends the one made here.
+    if (screen === 'shop' && chosen && id('tau-provider-offer').value) chosen = undefined;
+    for (const slot of ['shop', 'review', 'approval', 'order']) {
+      const on = screen === slot || (slot === 'approval' && screen === 'review');
+      slots[slot].hidden = !on;
+      if (!on && painted.has(slots[slot])) { painted.delete(slots[slot]); slots[slot].replaceChildren(); }
+    }
+    let title = payTitle;
+    if (screen === 'shop') {
+      drawShop();
+      if (canList() && !listed && !sent() && !busy && !stale && !document.hidden) press(load);
+    } else {
+      document.body.dataset.rental = screen;
+      if (screen === 'review') drawReview();
+      if (screen === 'order') title = drawOrder();
+    }
+    if (id('rent-pay-title').textContent !== title) id('rent-pay-title').textContent = title;
+    for (const node of document.querySelectorAll('[data-rental-part] button')) if ('off' in node.dataset) node.disabled = busy || node.dataset.off === 'yes';
+    holdChanged();
+    // The one trace for a person without a code: a field in the fold that is there today.
+    slots.fold.hidden = !ready || Boolean(pending || unsaved || status.account || !status.phase);
+    if (slots.fold.hidden) { painted.delete(slots.fold); slots.fold.replaceChildren(); }
+    else paint(slots.fold, ['fold', note?.['m16-fold']], () => invitation(slots.fold, 'm16-fold'));
+    slots.look.hidden = !(ready && view === 'rent-pay' && !mine && otherOpen() && (pending || status.account));
+    paint(slots.look, [slots.look.hidden], () => {
+      if (!slots.look.hidden) button(slots.look, `Look at the servers of ${settings.name}`, choose);
+    });
+    // The other provider's review names an order here that may cost money.
+    slots.other.hidden = !(ready && view === 'rent-confirm' && !mine && running());
+    if (!slots.other.hidden) slots.other.textContent = `Your order for ${name() ?? 'a server'} at ${settings.name} is still open. It may be billing.`;
+  }
+
+  return {
+    // The settings name a provider: its places on the page are made now, and not before.
+    configure(value) {
+      if (settings || !value) return;
+      settings = value;
+      const add = (key, side, target, tag = 'div') => {
+        slots[key] = document.createElement(tag);
+        slots[key].id = `m16-${key}`;
+        slots[key].hidden = true;
+        slots[key].dataset.rentalPart = key;
+        (typeof target === 'string' ? id(target) : target)[side](slots[key]);
+      };
+      add('shop', 'before', 'tau-provider-selection-form');
+      add('other', 'before', 'tau-provider-selection-view', 'p');
+      slots.other.className = 'step';
+      add('review', 'before', 'tau-relay-access');
+      add('approval', 'after', 'tau-relay-access');
+      add('order', 'prepend', 'm4-purchase-controls');
+      slots.order.setAttribute('aria-live', 'polite');
+      add('look', 'after', 'm4-purchase-controls');
+      add('fold', 'after', id('tau-step-machine-fold').querySelector('summary'));
+      // A choice in the other provider's list ends the one made here.
+      id('tau-provider-offer').addEventListener('input', () => { if (ready) draw(); });
+      if (ready) {
+        stale = false;
+        refresh();
+      }
+    },
+    sync(store, ceremony) {
+      report = store;
+      const now = store.state === 'unlocked' && !ceremony && !['suspended', 'reconciling', 'ended'].includes(store.lifecycle_state);
+      if (store.state !== 'unlocked' && ready) {
+        drop();
+        // A lock forgets everything here but the fact that a new balance was not saved.
+        unsaved ||= Boolean(pending);
+        status = {};
+        cards = [];
+        pending = code = step = order = answer = balance = missing = chosen = retry = undefined;
+        listed = activating = mine = left = busy = landed = false;
+        free = {at: 0};
+        registered = {};
+        note = '';
+        for (const slot of Object.values(slots)) { slot.hidden = true; slot.replaceChildren(); }
+        painted.clear();
+      }
+      ready = now || (ready && store.state === 'unlocked');
+      if (settings && now && stale && !document.hidden) {
+        stale = false;
+        refresh();
+      }
+    },
+    draw,
+    drop,
+    receive,
+    holdChanged,
+    // Whether the renting screens show this provider's order now, the server of an open one, and whether
+    // renting leads back to it: not after a choice to look for another server.
+    active: () => mine,
+    open: () => (running() ? name() ?? '' : undefined),
+    waits: isOpen,
+    use(value) {
+      mine = value;
+      if (!value) return;
+      left = false;
+      again(0);
+    },
+    reviewing: () => mine && Boolean(order) && workspace.view() === 'rent-confirm',
+    // Before a relay pass is sold for this order: is the size still for sale as it is shown?
+    async stillForSale() {
+      const {card} = order;
+      await load();
+      const now = cards.find(item => item.key === card.key);
+      if (now) order = {...order, card: now};
+      draw();
+      return Boolean(now) && JSON.stringify([now.offer.size, now.offer.image]) === JSON.stringify([card.offer.size, card.offer.image]) && now.total <= card.total;
+    },
+  };
+}

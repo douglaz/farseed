@@ -1,5 +1,6 @@
 import {connectionProblem} from './ui/pairing.js';
 import {diagnose} from './ui/diagnostics.js';
+import {createProvider, providerFields, providerSettings} from './ui/provider.js';
 import {createWorkspace, creditInvoicePending, creditUsdPerSat, estimatedUsd, orderStepText, passStamp, readySizes, customSizeProblem} from './ui/workspace.js';
 import {awaitsDecision, checkedText, recipes, givesHermesKey, standardSetup, unsupportedText, unsupportedTools} from './ui/recipes.js';
 import {createConversation} from './ui/voice.js';
@@ -35,8 +36,8 @@ const defaultsProblem = value => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return 'Use a single JSON object.';
   const missing = defaultsFields.filter(field => !Object.hasOwn(value, field));
   if (missing.length) return `Add the required fields: ${missing.join(', ')}.`;
-  if (Object.keys(value).some(field => field !== 'relay_key' && field !== 'provisiond_origin' && !defaultsFields.includes(field))) {
-    return `Remove unrecognized fields. The supported fields are ${defaultsFields.join(', ')} and optional relay_key and provisiond_origin.`;
+  if (Object.keys(value).some(field => field !== 'relay_key' && field !== 'provisiond_origin' && !providerFields.includes(field) && !defaultsFields.includes(field))) {
+    return `Remove unrecognized fields. The supported fields are ${defaultsFields.join(', ')} and optional relay_key and provisiond fields.`;
   }
   const ipv4 = host => host.split('.').length === 4 && host.split('.').every(p => /^(0|[1-9][0-9]{0,2})$/.test(p) && Number(p) <= 255);
   const dns = host => host.length > 0 && host.length <= 253 && host.split('.').every(p =>
@@ -126,8 +127,9 @@ const loadDefaults = async () => {
     if (problem) return refuse(problem);
     defaultsFailed = false;
     const relayKey = validRelayKey(value.relay_key) ? value.relay_key : null;
-    return {provider_origin: value.provider_origin, relay_key: relayKey, invalidRelayKey: Object.hasOwn(value, 'relay_key') && !relayKey,
-      fields: {...Object.fromEntries(defaultsFields.map(field => [field, value[field]])), provisiond_origin: value.provisiond_origin}};
+    const rental = providerSettings(value);
+    return {rental, provider_origin: value.provider_origin, relay_key: relayKey, invalidRelayKey: Object.hasOwn(value, 'relay_key') && !relayKey,
+      fields: {...Object.fromEntries(defaultsFields.map(field => [field, value[field]])), provisiond_origin: rental?.origin}};
   } catch {
     return refuse('The settings did not arrive. Check the connection and try again.', true);
   } finally { clearTimeout(timer); }
@@ -151,6 +153,7 @@ const publishDefaults = (material, accepted) => {
     if ($(id) && !defaultsEdited.has(id) && !providerReviewToken) $(id).value = material.fields[field];
   }
   workspace.setDefaultRelay(deploymentRelay);
+  rental.configure(material.rental);
   updateInferenceFacts();
   updateCreditAmount(renderedReport?.credit);
   $('defaults-status').textContent = material.invalidRelayKey
@@ -756,6 +759,8 @@ const render = (store, forceRender = false) => {
     focusReport(button && !button.disabled ? button : history?.querySelector('[data-delivery-details="commands"]'));
   }
   renderProgress(store);
+  rental.sync(store, ceremony);
+  rental.draw();
   workspace.render();
   conversation.render();
   checkPageAggregate(store);
@@ -3964,6 +3969,9 @@ const renderPurchaseHistory = (parent, store) => {
 
 // The page chooses and displays terms. Only the worker can sign a pass action.
 let passSequence = 0;
+let rental;
+// Relay questions of the second provider that wait for their answer.
+const relayAsked = new Map();
 // The request of a pressed order button until it is settled, and the purchase it started from.
 let ordering;
 let orderRequests = 0;
@@ -4544,10 +4552,8 @@ function relayWait() {
   if (current && passState.busy && passState.op === 'buy') return 'Waiting for the relay invoice…';
   return current && passState.status === 'pending' ? 'Pay for the relay pass first' : '';
 }
-function showFirstCost() {
-  if (!firstCost) return;
-  const charge = providerDisplayedSelection?.charge;
-  if (!charge) return;
+// What the relay adds to a server's price.
+function relayCost() {
   // The route and the room are those of the order: the saved paid relay's address means its pass, also under "My relay".
   const saved = renderedReport?.provider_configuration?.paid_relay;
   const {status, terms, url} = passState;
@@ -4558,7 +4564,13 @@ function showFirstCost() {
   else if (hasRelayCoverage(saved)) relay = '. Your relay pass is paid and has room for this server, so no new pass is needed.';
   else if (current && ['none', 'pending'].includes(status)) relay = `, plus ${wholeSats(terms.price_sat)} sats for ${formatPassDuration(terms.length_secs)} of relay access. You pay them separately.`;
   else if (current && status === 'blocked') relay = ', plus a relay pass.';
-  firstCost.textContent = `${shortMoney(charge.amount, charge.currency)} ${readableInterval(charge.interval_amount, charge.interval_type)} for the server${relay}`;
+  return relay;
+}
+function showFirstCost() {
+  if (!firstCost) return;
+  const charge = providerDisplayedSelection?.charge;
+  if (!charge) return;
+  firstCost.textContent = `${shortMoney(charge.amount, charge.currency)} ${readableInterval(charge.interval_amount, charge.interval_type)} for the server${relayCost()}`;
 }
 // The relay sells a pass and none covers this server yet.
 const passFirst = () => paidPass() && passForSale();
@@ -4571,6 +4583,7 @@ function showApprovalHold() {
   $('provider-order').disabled = orderBlocked || held || Boolean(wait);
   $('provider-order').textContent = ordering?.action === 'approve' ? (terms ? 'Saving your approval…' : 'Placing your order…')
     : wait || (!$('provider-order').disabled && passFirst() ? 'Buy the relay pass first' : terms ? 'Approve the new terms' : 'Order server');
+  rental?.holdChanged();
 }
 function clearPass() {
   clearTimeout(passTimer);
@@ -4613,7 +4626,30 @@ function sendPass(op, extra = {}, tries = 0) {
 }
 const passQuote = terms => terms.operator + ' offers ' + terms.price_sat.toLocaleString('en-US') + ' sats for ' + formatPassDuration(terms.length_secs)
   + ', up to ' + terms.max_destinations + ' hosts. This is separate from server rent.';
+// A question to the relay about a server of the second provider. Without an answer it says so.
+function askRelay(request) {
+  const id = ++passSequence;
+  return new Promise(resolve => {
+    const timer = setTimeout(() => receivePass(id, {status: 'unavailable'}), 18000);
+    relayAsked.set(id, value => { clearTimeout(timer); resolve(value); });
+    worker.postMessage({relay_pass: {id, request}});
+  });
+}
+async function recordRental(url, machine) {
+  const value = await askRelay({url, op: 'record', machine});
+  if (value.status !== 'recorded') return value;
+  // It took a place: the next order waits until the relay has counted again.
+  capacityHold = url;
+  if (passUrl() === url) sendPass('status');
+  return value;
+}
 function receivePass(id, value) {
+  const asked = relayAsked.get(id);
+  if (asked) {
+    relayAsked.delete(id);
+    asked(value);
+    return;
+  }
   if (id === pendingHandover?.id) {
     clearTimeout(handoverTimer);
     const {machine, relay, earlier} = pendingHandover;
@@ -4838,6 +4874,7 @@ const noServerForPass = 'No relay pass was bought. Go back and choose a server f
 // read again, as Continue does, and the pass is bought only if both offers stay as they were shown.
 $('pass-buy').addEventListener('click', () => {
   if (!passForSale() || passOffer) return;
+  if (rental?.reviewing()) return buyRentalPass();
   const phase = renderedReport?.procurement?.phase;
   if (phase && phase !== 'handed_off') return buyPass();
   const shown = providerDisplayedSelection;
@@ -4854,14 +4891,30 @@ $('pass-buy').addEventListener('click', () => {
   providerRequest({action: 'select', request: quoteRequest,
     choice: {offer_id: shown.offer.id, image_id: shown.image.id, resources: shown.resources ?? null}});
 });
+// The same for a server of the second provider.
+async function buyRentalPass() {
+  const terms = JSON.stringify(passState.terms), offer = passOffer = {};
+  $('pass-buy').disabled = true;
+  showApprovalHold();
+  $('pass-text').textContent = 'Checking that this server is still for sale…';
+  const same = await rental.stillForSale();
+  if (passOffer !== offer) return;
+  passOffer = undefined;
+  showApprovalHold();
+  if (!passForSale() || !rental.reviewing()) return;
+  if (same && JSON.stringify(passState.terms) === terms) return buyPass();
+  $('pass-buy').disabled = false;
+  $('pass-text').textContent = 'The server or the relay pass changed, or the provider did not answer. Check both again. No relay pass was bought. ' + passQuote(passState.terms);
+}
 // Before that, the order button only leads to the pass: nothing is sent, ticked or asked. The focus goes to
 // the text above the button, so that a held Enter cannot ask for an invoice.
-$('provider-order').addEventListener('click', event => {
-  if (!passFirst()) return;
-  event.preventDefault();
+function leadToPass() {
+  if (!passFirst()) return false;
   $('pass-buy').scrollIntoView({block: 'center'});
   $('pass-text').focus({preventScroll: true});
-});
+  return true;
+}
+$('provider-order').addEventListener('click', event => { if (leadToPass()) event.preventDefault(); });
 // The answer to that read comes after its report, which alone shows that the offer was read.
 function passOfferAnswered(id) {
   if (id !== passOffer?.request) return;
@@ -4927,6 +4980,7 @@ $('pass-renewal-cancel').addEventListener('click', () => {
 // before it knows the page is visible, or from an earlier generation. No answer then says nothing
 // about the relay: the open requests are dropped here and asked again after the worker's report.
 function dropRelayRequests() {
+  rental?.drop();
   relayRecheck = true;
   passOffer = undefined;
   clearTimeout(passTimer);
@@ -5650,7 +5704,7 @@ const renderPoc = (store) => {
     !['suspended', 'reconciling', 'ended'].includes(store.lifecycle_state);
   for (const content of document.querySelectorAll('.requires-store')) content.hidden = store.state !== 'unlocked';
   for (const control of $('poc').querySelectorAll('input, select, button')) {
-    if (!control.closest('#tau-setup, #tau-task-setup, #tau-task-progress, #tau-session-controls')) control.disabled = !enabled;
+    if (!control.closest('#tau-setup, #tau-task-setup, #tau-task-progress, #tau-session-controls, [data-rental-part]')) control.disabled = !enabled;
   }
   renderProvider(store, enabled);
   renderCredit(store, enabled);
@@ -5858,10 +5912,28 @@ const workspace = createWorkspace({
   projectRelay: () => publisherRelay?.url,
   endSession: identity => worker.postMessage({task: {action: 'end-session', session: identity}}),
   goOn: (task, session) => goOnFixed(task, session, worker),
+  rental: {open: () => rental?.open(), waits: () => rental?.waits(), active: () => rental?.active(), use: value => rental?.use(value)},
   post: message => worker?.postMessage(message),
   // Where a key that the credit pays works: the deployment's AI service, or the one entered for the credit.
   aiDefaults: () => [deploymentFields, !taskDetailsStore?.poc_configuration?.key_set && {chat_endpoint: $('poc-endpoint').value, model: $('poc-model').value}]
     .find(fields => fields?.chat_endpoint && fields.model),
+});
+// The second server provider, when the settings name one.
+rental = createProvider({
+  post: message => worker?.postMessage(message),
+  workspace,
+  relay: {
+    url: passUrl, paid: paidPass, cost: relayCost, goBuy: leadToPass,
+    // A quote is asked for only once a server is under review.
+    show: () => { if (paidPass() && !passState.status && !passState.busy) showPass(); },
+    hold: () => ({held: approvalHeld(), wait: relayWait(), first: passFirst()}),
+    check: url => askRelay({url, op: 'status'}),
+    record: recordRental,
+    drop: () => { for (const id of [...relayAsked.keys()]) receivePass(id, {status: 'unavailable'}); },
+  },
+  showInvoice: (parent, invoice, expires, sats) => invoiceControls(parent, invoice, expires,
+    {currency: 'BTC', millisats: BigInt(sats) * 1000n}, expires * 1000),
+  weakPassphrase: () => weakPassphrase,
 });
 // The deployment's public chat endpoint and model: what prepaid credit is configured with.
 let deploymentFields;
@@ -5948,6 +6020,10 @@ const start = ({quiet = false} = {}) => {
     if (data.relay_pass) {
       if (worker === current && data.relay_pass.generation === current.generation)
         receivePass(data.relay_pass.id, data.relay_pass.value);
+      return;
+    }
+    if (data.provisiond) {
+      if (worker === current) rental.receive(data.provisiond);
       return;
     }
     if (data.machine_file_list) { receiveMachineFileList(data.machine_file_list, current); return; }
@@ -6254,6 +6330,7 @@ addEventListener('pageshow', (event) => {
 });
 $('lock').addEventListener('click', lock);
 
+let weakPassphrase = true;
 const send = (kind) => {
   if (kind === 'unlock') {
     unlockPageMarks = { pressed: unlockNow(), rendering: false, cards_ms: 0, cards: 0, card_nodes: 0 };
@@ -6266,6 +6343,8 @@ const send = (kind) => {
   const differ = kind !== 'unlock' && passphrase.value !== '' && passphrase.value !== confirm.value;
   const bytes = differ ? null : new TextEncoder().encode(passphrase.value);
   hidePassphrases();
+  // Only the answer is kept, never the length: a balance asks for care under a weak passphrase.
+  weakPassphrase = [...passphrase.value].length < 16;
   if (kind === 'restore') {
     // The typed words, list and passphrase stay in their fields until the restore succeeds, so a
     // mistyped word costs one correction and not the whole form.

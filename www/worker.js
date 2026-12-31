@@ -3,7 +3,23 @@
 import init, { spec_commit, open, create, unlock, seed_backup_display, seed_backup_answer, seed_backup_reentry, seed_backup_skip, seed_backup_redisplay, setup_approve, setup_answer, bind, goal_request, accept_page_goal, TaskPublication, requirements_answer, delivery_request, retire_runtime, sweep_inference, lifecycle_transition, publication_generation, publish_report, verify_inference_clock, withdraw_reinstall } from './pkg/tau_web.js';
 import { identify_execution, wake_tasks, task_presence, poc_configure, poc_key_is_set, poc_enroll, poc_bind, poc_public_keys, poc_accept, poc_download, poc_machine_files, poc_machine_download, poc_probe, poc_points, publish_task_details, publish_delivery_details, check_page_aggregate } from './pkg/tau_web.js';
 import { credit_request, leftover_read } from './pkg/tau_web.js';
-import { relay_pass_request, relay_pass_reply, relay_pass_settle, deployment_configure, provider_configure, provider_key_is_set, provider_visibility, provider_action_delay, provider_request, provider_recovery_check, provisiond_request } from './pkg/tau_web.js';
+import { relay_pass_request, relay_pass_reply, relay_pass_settle, deployment_configure, provider_configure, provider_key_is_set, provider_visibility, provider_action_delay, provider_request as ask_provider, provider_recovery_check, provisiond_request } from './pkg/tau_web.js';
+// The engine asks one server provider at a time and refuses a second question meanwhile. Each of the two
+// waits for the other, so that a page that rents from both shows no error for it.
+let provisiondTurn;
+const provider_request = async request => {
+  if (provisiondTurn) await provisiondTurn.catch(() => {});
+  return ask_provider(request);
+};
+const askProvisiond = async (request, current) => {
+  for (;;) {
+    try { return await provisiond_request(provisiondOrigin, request); }
+    catch (error) {
+      if (error !== 'Provisioning is already working; wait for its report.' || !current()) throw error;
+      await new Promise(resolve => setTimeout(resolve, 300));
+    }
+  }
+};
 import { publish_unlock_worker_timings } from './pkg/tau_web.js';
 import { erase_closed_vault, restore, server_list } from './pkg/tau_web.js';
 import { poc_held, poc_devices, poc_pairing_keys, poc_trial } from './pkg/tau_web.js';
@@ -741,12 +757,15 @@ onmessage = async ({ data: envelope }) => {
     const generation = publication_generation();
     try {
       if (retirementRequested || !pageVisible || request.origin !== provisiondOrigin) return;
-      const pending = provisiond_request(provisiondOrigin, JSON.stringify(request.ask));
+      const current = () => !retirementRequested && pageVisible && generation === publication_generation();
+      provisiondTurn = askProvisiond(JSON.stringify(request.ask), current);
       delete request.ask.invitation;
       delete request.ask.recovery;
-      const answer = await pending;
-      if (!retirementRequested && pageVisible && generation === publication_generation()) {
+      const answer = await provisiondTurn;
+      if (current()) {
         const value = JSON.parse(answer);
+        // The vault has just saved this server: the page learns of it before the answer.
+        if (value.phase === 'pinned') await reportStore(await open(), generation, '', 'machine');
         postMessage({provisiond: {request: request.request, ...value}});
       }
     } catch (error) {

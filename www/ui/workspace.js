@@ -375,7 +375,7 @@ export const creditUsdPerSat = credit => {
   return Number.isFinite(rate) && rate > 0 ? rate : null;
 };
 
-export function createWorkspace({refresh, newestFirst, checksPassed, describeWork, openFold, defaultRelay, projectRelay, endSession, goOn, post, aiDefaults}) {
+export function createWorkspace({refresh, newestFirst, checksPassed, describeWork, openFold, defaultRelay, projectRelay, endSession, goOn, post, aiDefaults, rental}) {
   const body = document.body;
   const regions = [...document.querySelectorAll('[data-on]')].map(node => [node, node.dataset.on.split(' ')]);
   const checkboxes = [...document.querySelectorAll('[name="bundle-tool"]')];
@@ -553,7 +553,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   const targets = () => report.poc_targets ?? [];
   const target = name => targets().find(item => item.machine === name);
   const rented = name => (purchase().phase === 'handed_off' && purchase().machine === name)
-    || report.setup?.some(item => item.completed_purchase && item.entry?.machine === name);
+    || report.setup?.some(item => (item.completed_purchase || item.entry?.vendor === 'provisiond') && item.entry?.machine === name);
   const work = name => {
     const session = report.sessions?.find(item => item.session_state !== 'ended' && item.bound_set?.includes(name));
     const tasks = (report.tasks ?? []).filter(task => task.machine === name && !task.ai_key_renewal).sort(newestFirst);
@@ -747,6 +747,18 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     return Boolean(name) && !rollbackBars(task.machine) && freshPoints(task.machine) && !pointsBusy(task.machine) && !saved?.unsettled && !saved?.relist && Boolean(saved?.points?.some(point => point?.name === name && point.verified));
   }
 
+  // A rental's Standard AI Bundle is the guided setup: the order's picks and instructions,
+  // then a restore point before Start. A request from the chat stays that request.
+  function setUpRented(name) {
+    machine = name;
+    if (!draft) {
+      draft = chatRequest ? {action: 'request', machine, tools: [], extra: chatRequest}
+        : guidedDraft(machine, 'bundle', selectTools(), custom.value.trim());
+    } else if (draft.action === 'bundle' && !draft.guided) draft = guidedDraft(machine, 'bundle', draft.tools, draft.extra);
+    chatRequest = undefined;
+    view = standardDraft() || funded() ? 'installing' : 'ai-credit';
+  }
+
   function startWork(name) {
     const {session, tasks} = work(name);
     startAttempt = {machine: name, previous: new Set([session?.identity, ...tasks.map(task => task.start_session)])};
@@ -794,7 +806,14 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     topUp = false;
     restoringInference = false;
     creditWait = undefined;
+    if (rental?.open() === name && !(purchaseOpen() && purchase().machine === name)) {
+      path = 'rent';
+      rental.use(true);
+      go('rent-pay');
+      return;
+    }
     if (purchaseOpen() && purchase().machine === name) {
+      rental?.use(false);
       path = 'rent';
       go(purchase().phase === 'terms_changed' ? 'rent-confirm' : 'rent-pay');
       return;
@@ -819,7 +838,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   };
   function backScreen() {
     if (view === 'rent-server' || view === 'pair-connect') return startFrom;
-    if (view === 'rent-confirm' && purchaseOpen()) return 'home';
+    if (view === 'rent-confirm' && purchaseOpen() && !rental?.active()) return 'home';
     if (view === 'ai-own' || (view === 'ai-credit' && gateFlow)) return 'ai-gate';
     if (view === 'ai-credit' && reviewingKeys) return 'remove-server';
     if (view === 'ai-credit' && (restoringInference || creditWait)) return 'installing';
@@ -856,7 +875,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       updatePairAccess();
       go('pair-connect');
     } else if (purchaseOpen()) showServer(purchase().machine);
+    else if (rental?.waits()) showServer(rental.open());
     else {
+      rental?.use(false);
       catalogueRequested = false;
       go('rent-server');
     }
@@ -1416,22 +1437,14 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       activeSessionIdentity = active?.identity;
       reopening = false;
     }
-    if (path === 'rent' && ['rent-confirm', 'rent-pay'].includes(view)) {
+    if (path === 'rent' && ['rent-confirm', 'rent-pay'].includes(view) && !rental?.active()) {
       if (purchaseOpen()) {
         machine = purchase().machine;
         if (draft) draft.machine = machine;
         view = purchase().phase === 'terms_changed' ? 'rent-confirm' : 'rent-pay';
       } else if (view === 'rent-pay') {
         if (purchase().phase === 'handed_off' && purchase().machine) {
-          machine = purchase().machine;
-          // A rental's Standard AI Bundle is the guided setup: the order's picks and instructions,
-          // then a restore point before Start. A request from the chat stays that request.
-          if (!draft) {
-            draft = chatRequest ? {action: 'request', machine, tools: [], extra: chatRequest}
-              : guidedDraft(machine, 'bundle', selectTools(), custom.value.trim());
-          } else if (draft.action === 'bundle' && !draft.guided) draft = guidedDraft(machine, 'bundle', draft.tools, draft.extra);
-          chatRequest = undefined;
-          view = standardDraft() || funded() ? 'installing' : 'ai-credit';
+          setUpRented(purchase().machine);
         } else {
           catalogueRequested = false;
           view = 'rent-server';
@@ -2397,7 +2410,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   function savedStatus(name) {
     const {session, task} = work(name);
     const verdict = task?.verdict ?? (!session ? target(name)?.latest_work?.verdict : undefined);
-    if (purchaseOpen() && (purchase().machine === name || !name)) return ['Purchase in progress', 'warn'];
+    if (purchaseOpen() && (purchase().machine === name || !name) || rental?.open() === name) return ['Purchase in progress', 'warn'];
     if (session && awaitsDecision(task, session)) return ['Needs your decision', 'warn'];
     const unfinished = !verdict && unfinishedSetup(name) ? ['Setup not finished', 'warn'] : undefined;
     if (session && unfinished) return unfinished;
@@ -2451,7 +2464,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   }
 
   const openRow = name => {
-    if (name) showServer(name);
+    if (name || rental?.open() === name) showServer(name);
     else { path = 'rent'; go('rent-pay'); }
   };
 
@@ -2484,6 +2497,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       ...(report.setup ?? []).map(row => row.entry?.machine),
       ...targets().map(row => row.machine),
       ...(purchaseOpen() ? [purchase().machine ?? ''] : []),
+      rental?.open(),
     ].filter(name => name !== undefined));
     const rows = [...names].filter(name => !removed(name)).map(name => {
       const server = target(name);
@@ -3677,7 +3691,44 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       topUpBaseline = (report.credit?.invoices ?? []).filter(item => item.outcome === 'paid').length;
       go('ai-credit');
     },
-    reviewPurchase() { path = 'rent'; reviewRequested = true; },
+    reviewPurchase() { rental?.use(false); path = 'rent'; reviewRequested = true; },
+    // The second provider's rental uses the same three screens.
+    browseRentals() {
+      if (!ready) return;
+      if (!['home', 'ai-chat'].includes(startFrom)) startFrom = 'home';
+      path = 'rent';
+      machine = undefined;
+      catalogueRequested = purchaseOpen();
+      go('rent-server');
+    },
+    reviewRental() {
+      if (!ready) return;
+      path = 'rent';
+      go('rent-confirm');
+    },
+    showRental(name) {
+      if (!ready) return;
+      path = 'rent';
+      machine = name;
+      go('rent-pay');
+    },
+    approveRental(name) {
+      if (!ready) return;
+      path = 'rent';
+      machine = name;
+      setGoal('bundle');
+      go('rent-pay');
+    },
+    // The rented server is saved. Its setup opens where the person watched the order.
+    handOverRental(name, watched) {
+      if (!ready || !target(name)) return;
+      if (watched) {
+        path = 'rent';
+        if (draft) draft.machine = name;
+        setUpRented(name);
+      }
+      refresh();
+    },
     approvePurchase(name) {
       if (purchase().phase === 'terms_changed') return;
       machine = name;

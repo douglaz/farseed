@@ -1,0 +1,483 @@
+// Scenarios of check-m5-flows for the provider with a prepaid balance. The stand-in worker answers as
+// the real one does (`Action` in src/poc/provisioning/browser/provisiond.rs); no provider is asked.
+export const rentalSettings = {provider_origin: 'https://machines.example', relay_url: 'wss://relay.example/',
+  chat_endpoint: 'https://ai.example/v1/chat/completions', model: 'example-model', topup_sat: 1000,
+  provisiond_origin: 'https://balance.example', provisiond_name: 'Example Cloud', provisiond_terms: 'https://balance.example/terms',
+  provisiond_contact: 'help@balance.example', provisiond_account: 'lab'};
+const without = field => Object.fromEntries(Object.entries(rentalSettings).filter(([name]) => name !== field));
+
+// Serialized into the page, beside the flow kit.
+export function rentalKit({q, check, message, posted, settled, base, send, screen, visible}) {
+  const offer = (id, cpus, memory_gb, disk_gb, more = {}) => ({id, name: id, regions: ['nbg1'], provider_account: 'lab', image: 'ubuntu-26.04', architecture: 'x86_64',
+    currency: 'EUR', recurring_price: {amount_sats: cpus * 5000, period: 'month'}, setup_fee_sats: 0, first_unit_sats: 10, billing_unit_seconds: 3600, min_runway_seconds: 3600,
+    traffic_bound: {limit_bytes: 20e12}, sold_out: false, size: {cpus, cpus_shared: true, memory_gb, disk_gb}, ...more});
+  const invoice = (more = {}) => ({phase: 'funding', approved_deposit_sats: 11000, deposit: {id: 'd1', requested_sats: 11000, credited_sats: 0, expired: false, gate: null,
+    expires_at: new Date(Date.now() + 1800000).toISOString(), lightning: {invoice: 'lnbc110u1synthetic', cancelled: false}, ...more}});
+  const endpoint = {machine: 'server-1', relay: 'wss://relay.example/', profile: 'paid-v2', host: '192.0.2.10', port: 22, user: 'root', pin: ''};
+  const world = {
+    offers: [offer('large', 4, 8, 80), offer('small', 2, 4, 40)],
+    balance: {available_sats: 0, balance_sats: 0, committed_sats: 0},
+    status: {phase: 'no_account', approval: null, machines: [], account: false, closed: false, invoice_issued: false, recovery_confirmed: false, last_invoice: null, open_lost_order: null},
+    pass: {status: 'active', remaining: 3, expires: Math.floor(Date.now() / 1000) + 90 * 86400},
+    record: {status: 'recorded'},
+    advance: invoice(),
+  };
+  const answers = {
+    status: () => world.status,
+    enrol: () => { world.status = {...world.status, enrollment_id: 'e1'}; return {enrollment_id: 'e1'}; },
+    show_recovery: () => ({enrollment_id: 'e1', recovery: 'pvd_r_' + 'f'.repeat(64)}),
+    confirm_recovery_saved: () => { world.status = {...world.status, enrollment_id: undefined, phase: 'enrolled', account: true, recovery_confirmed: true}; return {confirmed: true}; },
+    read: ({request}) => (request.read === 'offers' ? world.missing ?? {offers: world.offers} : world.balance),
+    quote: ({offer, headroom_sats}) => ({expected_sats: offer.recurring_price.amount_sats, maximum_sats: offer.recurring_price.amount_sats + headroom_sats}),
+    approve: ({plan}) => { world.status = {...world.status, phase: 'approved', approval: {...plan, deposit_sats: plan.max_commitment_sats}}; return {phase: 'approved', deposit_sats: plan.max_commitment_sats}; },
+    dispose_order: () => { world.status = {...world.status, phase: 'order_disposed', approval: null}; return {phase: 'order_disposed', outcome: 'unknown'}; },
+    advance: ask => (typeof world.advance === 'function' ? world.advance(ask) : world.advance),
+    activate: () => world.advance,
+  };
+  const asks = action => posted().map(item => item.request?.provisiond?.ask).filter(ask => ask && (!action || ask.action === action));
+  let read = 0;
+  // Answers everything the page asks, until it is quiet.
+  const serve = async () => {
+    for (let quiet = 0; quiet < 3; quiet++) {
+      while (read < posted().length) {
+        const {request} = posted()[read++];
+        if (request?.provisiond) {
+          check(request.provisiond.origin === 'https://balance.example', 'the settings’ provider is asked');
+          const {ask} = request.provisiond, reply = (world.answers?.[ask.action] ?? answers[ask.action])(ask);
+          if (reply) message({provisiond: {request: request.provisiond.request, ...structuredClone(reply)}});
+          quiet = 0;
+        } else if (request?.relay_pass) {
+          message({relay_pass: {id: request.relay_pass.id, generation: '1', value: request.relay_pass.request.op === 'record' ? world.record : world.pass}});
+          quiet = 0;
+        }
+      }
+      await settled();
+    }
+    // Every control of this provider has a name of its own for a screen reader and is reached by keyboard.
+    for (const node of document.querySelectorAll('[data-rental-part] :is(button, a, input, select)')) {
+      if (visible(node)) check((node.labels?.[0] ?? node).textContent.trim() && node.tabIndex === 0, `a nameless control: ${node.outerHTML}`);
+    }
+  };
+  const report = (more = {}) => ({...base(), provider_configuration: {recorded: true, paid_relay: 'wss://relay.example/', paid_relay_index: 0}, setup: [], ...more});
+  // The settings have arrived, and the vault opens.
+  const open = async (more = {}) => {
+    await settled();
+    message({deployment_ready: true});
+    send(report(more));
+    await serve();
+  };
+  // Runs what the page put off: its next question about an order.
+  const later = async () => {
+    const due = window.putOff.splice(0);
+    for (const {run} of due) run();
+    await serve();
+  };
+  const account = (more = {}) => { world.status = {...world.status, phase: 'enrolled', account: true, recovery_confirmed: true, ...more}; };
+  const seen = () => q('main').innerText;
+  const says = (text, label) => check(seen().includes(text), `${label ?? screen()}: “${text}” is missing in: ${seen()}`);
+  const cards = () => [...document.querySelectorAll('[data-rental-card]')].filter(visible);
+  const press = async text => {
+    const button = [...document.querySelectorAll('button')].find(node => visible(node) && node.textContent === text);
+    check(button && !button.disabled, `no button “${text}” in: ${seen()}`);
+    button.focus();
+    button.click();
+    await serve();
+  };
+  const tick = () => { for (const name of ['charge', 'access']) q('#m16-approve-' + name).checked = true; };
+  // From the sizes to the payment, for a saved balance.
+  const orderSmall = async () => {
+    q('#m2-new').click();
+    await serve();
+    cards()[0].click();
+    await press('Continue');
+    tick();
+    await press('Approve and pay');
+  };
+  const hide = hidden => {
+    Object.defineProperty(document, 'hidden', {configurable: true, value: hidden});
+    Object.defineProperty(document, 'visibilityState', {configurable: true, value: hidden ? 'hidden' : 'visible'});
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  return {offer, invoice, endpoint, world, asks, serve, report, open, later, account, seen, says, cards, press, tick, orderSmall, hide};
+}
+
+// Without a complete set of settings the page is as it was: nothing drawn, nothing asked.
+async function rentalUnset({q, open, tap, expect, check, serve, asks, order, message, send}) {
+  await open();
+  tap('#m2-new');
+  await serve();
+  expect('rent-server', 'renting without the second provider');
+  send(order().review);
+  await serve();
+  q('#tau-step-machine-fold').open = true;
+  check(!document.querySelector('[data-rental-part]') && document.body.dataset.rental === undefined, 'nothing of it is on the page');
+  check(!/Example Cloud|invitation/i.test(document.body.textContent), 'no word of it is on the page');
+  message({provisiond: {request: 'x', offers: []}});
+  check(asks().length === 0, 'nothing is asked');
+}
+
+export const rentalScenarios = {
+  rentalNoSettings: rentalUnset,
+  rentalOriginOnly: rentalUnset,
+  rentalIncomplete: rentalUnset,
+  rentalUnusable: rentalUnset,
+
+  // The way of a first rental: code, size, review, recovery code, payment, order, relay, first contact, setup.
+  async rentalFirst({q, open, tap, expect, check, serve, asks, says, cards, press, later, world, tick, invoice, endpoint, report, send, message, posted, visible, shot, seen, settled}) {
+    await open();
+    expect('home', 'a new vault');
+    check(asks().every(ask => ask.action === 'status'), 'no question to the provider before a code');
+    tap('#m2-new');
+    await serve();
+    check(cards().length === 0 && !q('#tau-step-machine-fold').open, 'without a code there is one closed trace');
+    q('#tau-step-machine-fold').open = true;
+    world.answers = {enrol: () => ({phase: 'invitation_refused'})};
+    q('#m16-fold-code').value = 'wrong';
+    await press('Use code');
+    says('This code is not valid or was already used.');
+    check(q('#m16-fold-code').value === 'wrong', 'the typed code stays for a correction');
+    expect('rent-server', 'a refused code');
+    await shot('B1');
+    world.answers = undefined;
+    q('#m16-fold-code').value = 'invitation-1';
+    await press('Use code');
+    expect('rent-server', 'the sizes');
+    check(cards().map(card => card.innerText.replace(/\n+/g, ' | ')).join(' / ')
+      === 'Nuremberg, Germany | 2 CPUs · 4 GB RAM · 40 GB disk · Ubuntu 26.04 | 11,000 sats for 30 days / Nuremberg, Germany | 4 CPUs · 8 GB RAM · 80 GB disk · Ubuntu 26.04 | 21,000 sats for 30 days', `the cheapest first: ${cards().map(card => card.innerText).join(' / ')}`);
+    check(cards().every(card => card.getAttribute('aria-pressed') === 'false'), 'nothing is chosen in advance');
+    await press('Continue');
+    says('Choose a server size first.');
+    tap(cards()[0]);
+    check(document.activeElement === cards()[0] && cards()[0].getAttribute('aria-pressed') === 'true', 'the chosen card keeps the focus');
+    expect('rent-server', 'a size is chosen');
+    await shot('A1');
+    await press('Continue');
+    expect('rent-confirm', 'the review');
+    for (const text of ['At most 11,000 sats for 30 days of server. Your relay pass is paid', 'The balance is never paid out.', 'more than 20 TB in one calendar month',
+      'registers this server’s address with the relay. It takes one of the places of your relay pass.']) says(text);
+    check(q('#m16-approve-access').parentElement.textContent === q('#tau-provider-approve-access').parentElement.textContent, 'the approval of access has the same words');
+    check(!visible(q('#tau-provider-order')) && q('#m16-machine').value === 'server-1', 'one order button and a free name');
+    await shot('A2');
+    q('#m16-order-button').click();
+    check(asks('show_recovery').length === 0, 'an unticked approval goes nowhere');
+    tick();
+    await press('Approve and pay');
+    expect('rent-pay', 'the recovery code');
+    check(asks('approve').length === 0, 'nothing is approved before the code is saved');
+    check(q('#m16-recovery').textContent === 'pvd_r_' + 'f'.repeat(64) && !document.body.outerHTML.includes('data-recovery'), 'the code is on the screen');
+    const next = [...document.querySelectorAll('#m16-order button')].at(-1);
+    check(next.disabled && visible(q('#m16-weak')), 'a weak passphrase is agreed to first');
+    await shot('A3');
+    tap('#m16-weak');
+    check(!next.disabled, 'then the way is open');
+    await press('I saved it. Go to payment');
+    expect('rent-pay', 'the payment');
+    check(!document.body.textContent.includes('pvd_r_'), 'the code is gone');
+    const {plan} = asks('approve')[0];
+    check(JSON.stringify([plan.offer.id, plan.machine, plan.relay, plan.user, plan.region, plan.runway_seconds, plan.max_commitment_sats, plan.acknowledge_purchase, plan.approve_maintained_access])
+      === JSON.stringify(['small', 'server-1', 'wss://relay.example/', 'root', 'nbg1', 2592000, 11000, true, true]), `the approved order: ${JSON.stringify(plan)}`);
+    says('11,000 sats');
+    says('Into your balance at Example Cloud');
+    check(visible(q('#m16-order a[href^="lightning:"]')), 'the wallet link');
+    await shot('A4');
+    // The wait for the payment asks every 15 seconds, and a provider that names a time is left alone until then.
+    const waits = () => window.putOff.map(({ms}) => Math.ceil(ms / 1000)).join();
+    check(waits() === '15', `the next question: ${waits()}`);
+    world.advance = () => ({phase: 'rate_limited', retry_after_ms: 17000, retry_at_ms: Date.now() + 17000});
+    await later();
+    check(waits() === '17' && visible(q('#m16-order a[href^="lightning:"]')), `the invoice stays, and the next question waits: ${waits()}`);
+    // Paid. The order waits for the relay, once before it is sent and once before the first contact.
+    const sent = [];
+    world.advance = ({relay}) => {
+      sent.push(relay);
+      if (!relay?.checked) return {phase: 'relay_check', pass: 'pass-1'};
+      world.status = {...world.status, phase: 'operation', last_invoice: {id: 'd1', requested_sats: 11000, credited_sats: 11000}};
+      return {accepted: {id: 'o1', status: 'queued'}};
+    };
+    await later();
+    check(JSON.stringify(sent) === JSON.stringify([null, {checked: 'pass-1'}].map(item => item ?? undefined)), `the relay is asked before the order: ${JSON.stringify(sent)}`);
+    expect('rent-pay', 'the server is made');
+    says('Your server is on its way');
+    says('Payment arrived');
+    await shot('A5');
+    world.advance = ({relay}) => {
+      world.status = {...world.status, phase: 'first_contact', approval: null, machines: [{machine: 'server-1', vendor_id: 'v1'}]};
+      if (relay?.registered !== 'pass-1') return {phase: 'relay_registration', pass: 'pass-1', endpoint};
+      return {phase: 'first_contact', endpoint};
+    };
+    await later();
+    const records = posted().map(item => item.request?.relay_pass?.request).filter(item => item?.op === 'record');
+    check(records.length === 1 && records[0].machine === 'server-1' && records[0].url === 'wss://relay.example/', 'the address is registered once');
+    check([...document.querySelectorAll('#m16-order li')].find(row => row.innerText.includes('Now')).innerText.includes('Secure connection'), 'the first contact is under way');
+    // Saved: the report comes first, then the answer.
+    const target = {...endpoint, pin: 'SHA256:' + 'A'.repeat(43)};
+    world.advance = () => { send(report({poc_targets: [target]})); return {phase: 'pinned', target}; };
+    await later();
+    expect('installing', 'the standard setup of the rented server');
+    check(workspace.selectedMachine() === 'server-1' && workspace.standardFor('server-1'), 'it is set up with the chosen tools');
+    const before = asks('advance').length;
+    await later();
+    check(asks('advance').length === before, 'a finished order asks nothing more');
+    void seen; void settled; void message; void invoice;
+  },
+
+  // The balance and its codes: unsaved, activated by a payment first, closed, taken over, empty catalogue.
+  async rentalBalance({q, open, tap, expect, check, serve, asks, says, cards, press, later, world, account, invoice, hide, send, report, relock, visible, shot, seen}) {
+    await open();
+    tap('#m2-new');
+    await serve();
+    q('#tau-step-machine-fold').open = true;
+    q('#m16-fold-code').value = 'invitation-1';
+    await press('Use code');
+    tap(cards()[0]);
+    await press('Continue');
+    for (const name of ['charge', 'access']) q('#m16-approve-' + name).checked = true;
+    await press('Approve and pay');
+    // Going to a password app and back keeps the code; leaving the screen gives it up.
+    const code = q('#m16-recovery').textContent;
+    hide(true);
+    hide(false);
+    send(report());
+    await serve();
+    check(q('#m16-recovery')?.textContent === code, 'a hidden page keeps the code');
+    tap('#m4-back');
+    await serve();
+    check(!document.body.textContent.includes(code) && asks('approve').length === 0, 'leaving gives up the code, and nothing was approved');
+    tap('#m2-new');
+    await serve();
+    expect('rent-server', 'an account that was not saved');
+    says('Your balance was not opened');
+    await shot('B3');
+    q('#m16-unsaved-code').value = 'invitation-1';
+    await press('Use code');
+    check(cards().length === 2, 'the same invitation works again');
+    // Lock forgets the unsaved account too.
+    relock();
+    world.status = {...world.status, enrollment_id: undefined};
+    send(report());
+    await serve();
+    tap('#m2-new');
+    await serve();
+    says('Your balance was not opened');
+
+    // Prices only after a first payment.
+    q('#m16-unsaved-code').value = 'invitation-1';
+    world.missing = {phase: 'not_activated', activation_minimum_sats: 5000};
+    await press('Use code');
+    says('Open your balance first');
+    expect('rent-server', 'prices after the first payment');
+    await shot('B5');
+    world.advance = invoice({requested_sats: 5000});
+    await press('Go to the payment of 5,000 sats');
+    tap('#m16-weak');
+    await press('I saved it. Go to payment');
+    says('5,000 sats');
+    says('Farseed shows you the servers and their prices.');
+    world.missing = undefined;
+    world.advance = world.balance = {available_sats: 5000, balance_sats: 5000, committed_sats: 0};
+    await later();
+    expect('rent-server', 'paid: the sizes');
+    check(cards().length === 2, 'the sizes are shown after the payment');
+    tap(cards()[0]);
+    await press('Continue');
+    says('Your balance has 5,000 sats. You pay only what is missing.');
+    tap('#m4-back');
+    await serve();
+
+    // Nothing for sale.
+    world.offers = [];
+    q('#m4-back').click();
+    relock();
+    account();
+    send(report());
+    await serve();
+    tap('#m2-new');
+    await serve();
+    says('No server is for sale right now');
+    expect('rent-server', 'nothing for sale');
+    await shot('B2');
+
+    // Another browser took the balance over; then the provider closed it.
+    world.missing = {phase: 'credential_rejected'};
+    await press('Look again');
+    says('This browser can no longer open your balance');
+    await shot('C12');
+    world.answers = {restore: () => ({phase: 'recovery_rejected'})};
+    q('#m16-reopen-code').value = 'pvd_r_wrong';
+    await press('Open balance');
+    says('This code does not open a balance at Example Cloud.');
+    world.missing = undefined;
+    account({closed: true, phase: 'closed', invoice_issued: null});
+    send(report());
+    world.answers = {restore: () => ({restored: true})};
+    await press('Open balance');
+    says('Your balance was closed');
+    says('An invoice may still be open. Do not pay it any more.');
+    check(visible(q('#m16-again-code')) && visible(q('#m16-closed-code')), 'a new invitation, or the code of a paid one');
+    expect('rent-server', 'a closed balance');
+    await shot('B6');
+    void seen;
+  },
+
+  // Every answer that stops an order has one plain reason and one way on.
+  async rentalTrouble({q, open, expect, check, serve, asks, says, press, world, account, invoice, endpoint, orderSmall, offer, shot, seen, visible, hide, send, report}) {
+    account();
+    await open();
+    await orderSmall();
+    expect('rent-pay', 'the payment');
+    const {approval} = world.status;
+    const at = Date.now(), later15 = at + 900000;
+    const again = async (name, answer, texts, status = {}, more) => {
+      world.status = {...world.status, phase: 'approved', approval, machines: [], ...status};
+      world.advance = answer;
+      Object.assign(world, more);
+      // The page comes back from another app: it reads the saved order again and asks about it.
+      hide(true);
+      hide(false);
+      send(report());
+      await serve();
+      if (document.body.dataset.screen !== 'rent-pay') {
+        workspace.go('home');
+        document.querySelector('[data-machine-name="server-1"]').click();
+        await serve();
+      }
+      expect('rent-pay', name);
+      const heading = q('#rent-pay-title').textContent;
+      check(heading === (/^(C3|C4)/.test(name) ? 'Pay for your server' : /^(C13|R2)/.test(name) ? 'server-1' : 'Your order'), `${name}: the heading “${heading}”`);
+      for (const text of texts) says(text, name);
+      check(document.querySelectorAll('#m16-order button, #m16-order a, #m16-order input').length > 0 || /by itself|goes on/.test(seen()), `${name}: a way on`);
+      await shot(name);
+    };
+    await again('C1', {refused: {reason: 'sold_out', observed_at_ms: at}}, ['This size has just sold out', 'Nothing was bought.'], {phase: 'refused'}, {balance: {available_sats: 11000}});
+    says('Your 11,000 sats are in your balance.');
+    check(window.putOff.length === 0, 'a refusal is not repeated by itself');
+    await again('C2', {phase: 'not_on_sale'}, ['This size is not for sale right now'], {phase: 'not_on_sale'});
+    await again('C3', invoice({expired: true, lightning: {invoice: null, cancelled: false}}), ['This invoice has expired', 'do not pay again'], {phase: 'funding'});
+    await press('Get a new invoice');
+    check(asks('advance').at(-1).another_deposit === true, 'a new invoice only on a press');
+    await again('C4', {unknown: true}, ['No answer from the provider', 'nothing to pay'], {phase: 'funding'});
+    await again('C4b', {...invoice(), above_approval: true}, ['You need a smaller invoice now'], {phase: 'funding'});
+    await again('C5', {phase: 'unknown', unknown: true, order_key: 'k1'}, ['We do not know yet if your order arrived', 'will not order a second time'], {phase: 'unknown'});
+    check(window.putOff.length === 1, 'an unknown order is read again by itself');
+    await again('C6', {phase: 'order_not_found', order_key: 'k1', observed_at_ms: at}, ['The provider shows no order from you', 'Then you have two servers'], {phase: 'order_not_found'});
+    await again('C7', {phase: 'terms_changed', offer: offer('small', 2, 4, 40)}, ['The price changed while you were paying', 'was at most 11,000 sats and is now at most 13,000 sats'], {phase: 'terms_changed'},
+      {offers: [offer('small', 2, 4, 40, {recurring_price: {amount_sats: 12000, period: 'month'}})]});
+    await press('Approve the new price');
+    expect('rent-confirm', 'the new price is approved like the first');
+    says('At most 13,000 sats for 30 days of server');
+    check(!q('#m16-approve-charge').checked, 'with a new tick');
+    await again('C8', () => {
+      world.status = {...world.status, phase: 'failed'};
+      return {phase: 'failed', operation: {id: 'o1', failure: 'other'}};
+    }, ['The provider could not create the server'], {phase: 'operation'});
+    await again('C9', {refused: {reason: {halted: 'solvency'}, observed_at_ms: at}}, ['The provider is not selling right now'], {phase: 'approved'});
+    await again('C9b', invoice({gate: 'solvency'}), ['The provider is not selling right now'], {phase: 'funding'});
+    check(!visible(q('#m16-order a[href^="lightning:"]')), 'no invoice while selling is paused');
+    await again('C10', {refused: {reason: {rate_limited: {retry_after_ms: 900000}}, observed_at_ms: at}, retry_at_ms: later15}, ['The provider asks us to wait', 'You can try again from'], {phase: 'approved'});
+    check([...document.querySelectorAll('#m16-order button')].at(-1).disabled && !/by itself/.test(q('#m16-order').innerText), 'the time is named and nothing goes on by itself');
+    window.putOff.splice(0);
+    await again('C11', {refused: 'suspended'}, ['The provider has blocked your balance', 'help@balance.example', 'Copy details for the provider'], {phase: 'approved'});
+    const contact = {phase: 'first_contact', approval: null, machines: [{machine: 'server-1', vendor_id: 'v1'}]};
+    await again('C13', {phase: 'first_contact', endpoint, status: {refused: 'host-certificate-refused'}}, ['Farseed did not connect to this server'], contact);
+    await again('C13b', {phase: 'pinned', target: {...endpoint, pin: 'x'}}, ['Your server is not saved yet'], contact);
+    await again('C14', {phase: 'no_network'}, ['The provider does not answer'], {phase: 'approved'});
+    await again('R1', {phase: 'relay_check', pass: 'pass-1'}, ['Your relay pass has no free place', 'Nothing is ordered yet.'], {phase: 'approved'}, {pass: {status: 'active', remaining: 0, expires: at}});
+    await again('R2', {phase: 'relay_registration', pass: 'pass-1', endpoint}, ['The relay does not reach this server’s address.', 'running and paid'], contact, {record: {status: 'refused'}, pass: {status: 'active', remaining: 2, expires: at / 1000 + 86400}});
+    await again('R3', {phase: 'relay_replacement_open'}, ['Your relay pass is moving'], {phase: 'approved'});
+    await again('R4', {phase: 'relay_changed'}, ['Check your order again'], {phase: 'approved'});
+    check(asks('approve').length === 1 && asks('dispose_order').length === 0, 'no screen approved or gave up an order by itself');
+    // Ordering again after a lost order: the person says so, then approves anew.
+    await again('C6', {phase: 'order_not_found', order_key: 'k1', observed_at_ms: at}, ['The provider shows no order from you'], {phase: 'order_not_found'});
+    await press('Order again');
+    check(asks('dispose_order').length === 1 && asks('dispose_order')[0].order_key === 'k1', 'the lost order is given up once');
+    expect('rent-confirm', 'a new approval');
+  },
+
+  // Both providers on one page: one choice, and each review names the other's open order.
+  async rentalBeside({q, open, tap, expect, check, serve, asks, says, cards, press, world, account, order, report, send, hide, visible, shot, posted}) {
+    account();
+    const {report: listed, review} = order(), first = {provider_catalogue: listed.provider_catalogue};
+    await open(first);
+    tap('#m2-new');
+    await serve();
+    check(cards().length === 2 && visible(q('#m4-offer-cards button')), 'both lists are shown');
+    expect('rent-server', 'two providers');
+    await shot('A1-both');
+    tap(cards()[0]);
+    check(!visible(q('#tau-provider-size-choice')), 'the other form rests');
+    expect('rent-server', 'a size of the second provider');
+    tap(q('#m4-offer-cards button'));
+    check(cards().every(card => card.getAttribute('aria-pressed') === 'false') && visible(q('#tau-provider-size-choice')), 'one choice at a time');
+    q('#tau-provider-image').value = '3';
+    // The relay pass is sold only while this server is for sale as shown.
+    tap(cards()[0]);
+    world.pass = {status: 'none', terms: {operator: 'Example relay', price_sat: 100, length_secs: 86400, max_destinations: 4}};
+    q('#tau-pass-retry').hidden = false;
+    q('#tau-provider-relay').dispatchEvent(new Event('input', {bubbles: true}));
+    await press('Continue');
+    says('plus 100 sats for 1 day of relay access. You pay them separately.');
+    await press('Buy the relay pass first');
+    check(document.activeElement === q('#tau-pass-text') && asks('approve').length === 0, 'the order leads to the pass');
+    await shot('A2-pass');
+    const buys = () => posted().filter(item => item.request?.relay_pass?.request.op === 'buy').length;
+    world.offers = [];
+    await press('Buy relay pass');
+    check(buys() === 0, 'no pass for a server that is gone');
+    says('No relay pass was bought.');
+    await shot('A2-gone');
+    tap('#m4-back');
+    await serve();
+    // An order at the second provider whose end is unknown: its sizes rest, the other provider's do not.
+    world.offers = [structuredClone(asks('quote')[0].offer)];
+    world.pass = {status: 'active', remaining: 3, expires: Math.floor(Date.now() / 1000) + 90 * 86400};
+    account({phase: 'unknown', approval: {machine: 'server-1', offer: world.offers[0], region: 'nbg1', relay: 'wss://relay.example/', max_commitment_sats: 11000}});
+    world.advance = {phase: 'unknown', unknown: true, order_key: 'k1'};
+    hide(true);
+    hide(false);
+    send(report(first));
+    await serve();
+    workspace.go('home');
+    expect('home', 'an open order');
+    check(q('[data-machine-name="server-1"]').innerText.includes('Purchase in progress'), 'the order is named on Home');
+    tap('[data-machine-name="server-1"]');
+    await serve();
+    says('We do not know yet if your order arrived');
+    await press('Look at other servers');
+    says('Your order at Example Cloud is still open');
+    check(cards().length === 0 && visible(q('#m4-offer-cards button')), 'only the other provider sells now');
+    expect('rent-server', 'an unknown order beside the other sizes');
+    await shot('C5-shop');
+    tap(q('#m4-offer-cards button'));
+    q('#tau-provider-image').value = '3';
+    tap('#tau-provider-selection-form button[type=submit]');
+    const reviewed = {...report(first), provider_selection_reviewed: posted().map(item => item.request?.provider_request).filter(item => item?.action === 'select').at(-1).request,
+      procurement: review.procurement};
+    send(reviewed);
+    await serve();
+    expect('rent-confirm', 'the review of the other provider');
+    says('Your order for server-1 at Example Cloud is still open. It may be billing.');
+    check(visible(q('#tau-provider-order')) && !visible(q('#m16-review')), 'it is the other order');
+    await shot('A2-other');
+    // The other way round.
+    account();
+    hide(true);
+    hide(false);
+    const invoice = {...report(first), procurement: {phase: 'payment_readiness', machine: 'rented-a', vm_id: 7, payment: {id: 8, vm_id: 7, is_paid: false,
+      expires: new Date(Date.now() + 900000).toISOString(), amount: 100000, tax: 0, processing_fee: 0, currency: 'BTC', data: {lightning: 'lnbc1000synthetic'}}}};
+    send(invoice);
+    await serve();
+    expect('rent-pay', 'the payment of the other order');
+    await press('Look at the servers of Example Cloud');
+    check(cards().length === 1 && !visible(q('#m4-offer-cards')), 'only the second provider sells now');
+    tap(cards()[0]);
+    await press('Continue');
+    says('Your order for rented-a at the other provider is still open. It may be billing.');
+    expect('rent-confirm', 'the review names the other open order');
+  },
+};
+
+// The settings each scenario's page loads.
+export const settingsOf = {
+  rentalNoSettings: undefined, rentalOriginOnly: Object.fromEntries(Object.entries(rentalSettings).filter(([name]) => !name.startsWith('provisiond_') || name === 'provisiond_origin')),
+  rentalIncomplete: without('provisiond_contact'), rentalUnusable: {...rentalSettings, provisiond_terms: 'http://balance.example/terms'},
+};

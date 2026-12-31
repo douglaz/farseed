@@ -143,6 +143,14 @@ body[data-screen="vault-create"] #tau-step-store-status { display: none; }
 body[data-withheld="pending"] :is(#m12-held, #tau-poc) { visibility: hidden; }
 body[data-withheld="aggregate"] :is(#m12-held, #tau-poc) { display: none; }
 body[data-screen="rent-server"]:has(#m4-offer-cards > button) #tau-provider-catalogue { display: none; }
+/* The second provider's rental stands on the same screens: it hides the first one's parts while it is shown. */
+body[data-rental="chosen"] #tau-provider-size-choice,
+body[data-rental="only"] :is(#tau-provider-selection-form, #tau-provider-catalogue, #m10-offers-retry),
+body[data-rental="review"] :is(#tau-provider-selection-view, #tau-provider-approval-form, #tau-provider-cancel-unpaid, #tau-provider-delivery-summary),
+body[data-rental="order"] :is(#m4-purchase-controls > :not(#m16-order), #tau-provider-cancel-unpaid, #tau-provider-delivery-summary) { display: none; }
+#m16-shop > .stack { margin: 12px 0 10px; }
+.step.needs-care { border-color: var(--warn); background: var(--warn-soft); }
+.recovery-code { font: 600 1rem/1.5 ui-monospace, monospace; overflow-wrap: anywhere; user-select: all; }
 #tau-provider-progress:empty, #tau-provider-selection-view:empty { display: none; }
 .pay-amount { font-size: 2rem; font-weight: 800; letter-spacing: -.03em; text-align: center; margin: 4px 0 2px; }
 .pay-meta { color: var(--muted); font-size: .92rem; text-align: center; margin: 0 0 12px; }

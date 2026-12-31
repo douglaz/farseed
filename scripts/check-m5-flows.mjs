@@ -5,11 +5,12 @@
 // contrast or better, one sticky primary action at most, and a forward action or a way back.
 // Usage: node scripts/check-m5-flows.mjs [--viewport=360x740] [scenario...] (web shell; offline, about a minute).
 import assert from 'node:assert/strict';
-import {mkdtemp, rm} from 'node:fs/promises';
+import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {launchBrowser, pageSources, writePage} from './offline-page.mjs';
 import {assertMobileLayout, screenProblems} from './serve-browser.mjs';
+import {rentalKit, rentalScenarios, rentalSettings, settingsOf} from './rental-flows.mjs';
 
 // ---------------------------------------------------------------------------------------------
 // In-page helpers. These functions are serialized into the page and share its scope.
@@ -2972,9 +2973,37 @@ const viewport = /^--viewport=(\d+)x(\d+)$/.exec(process.argv[2] ?? '');
 const sizes = viewport ? {dark: [Number(viewport[1]), Number(viewport[2])], light: [Number(viewport[1]), Number(viewport[2])]}
   : {dark: [390, 844], light: [360, 644]};
 for (const [name, [setup]] of Object.entries(touches)) scenarios[name] = setup;
+Object.assign(scenarios, rentalScenarios);
 const chosen = process.argv.slice(viewport ? 3 : 2);
 for (const name of chosen) assert.ok(scenarios[name], `unknown scenario ${name}; known: ${Object.keys(scenarios).join(', ')}`);
 const names = chosen.length ? chosen : Object.keys(scenarios);
+// The settings file these pages load, and a clock that holds back what the page puts off for seconds.
+const rentalPage = name => `const settingsFile = ${JSON.stringify(JSON.stringify(name in settingsOf ? settingsOf[name] : rentalSettings)) ?? 'undefined'};
+globalThis.fetch = async () => settingsFile === undefined ? {ok: false}
+  : Object.defineProperty(new Response(settingsFile), 'url', {value: location.href});
+window.putOff = [];
+const startTimer = setTimeout, stopTimer = clearTimeout;
+globalThis.setTimeout = (run, ms, ...rest) => {
+  if (!(ms >= 3000 && ms < 18000)) return startTimer(run, ms, ...rest);
+  putOff.push({id: -putOff.length - 1 - (window.putOffBefore = (window.putOffBefore ?? 0) + 1) * 1000, run, ms});
+  return putOff.at(-1).id;
+};
+globalThis.clearTimeout = id => { if (id < 0) putOff.splice(0, putOff.length, ...putOff.filter(item => item.id !== id)); else stopTimer(id); };`;
+// With FLOW_SHOTS=directory, a picture at each named step.
+const shots = process.env.FLOW_SHOTS;
+async function takeShots(page, prefix, running) {
+  let done = false;
+  running.finally(() => { done = true; }).catch(() => {});
+  while (!done) {
+    const name = await page.evaluate('window.shotWanted || null');
+    if (!name) { await new Promise(resolve => setTimeout(resolve, 30)); continue; }
+    const height = await page.evaluate('document.documentElement.scrollHeight');
+    const {data} = await browser.call('Page.captureScreenshot', {format: 'png', captureBeyondViewport: true,
+      clip: {x: 0, y: 0, width: Number(prefix.split('-')[1]), height, scale: 1}}, page.sessionId);
+    await writeFile(join(shots, `${name}-${prefix}.png`), Buffer.from(data, 'base64'));
+    await page.evaluate('window.shotWanted = null');
+  }
+}
 let directory, browser, signal, browserClosed;
 const closeBrowser = () => {
   if (browser) browserClosed ??= browser.close();
@@ -2999,7 +3028,7 @@ try {
 window.postedToWorker = [];
 addEventListener('securitypolicyviolation', event => pageIssues.push('CSP violation: ' + event.violatedDirective));
 addEventListener('error', event => pageIssues.push('page error: ' + event.message));
-addEventListener('unhandledrejection', event => pageIssues.push('unhandled rejection: ' + event.reason));
+addEventListener('unhandledrejection', event => pageIssues.push('unhandled rejection: ' + (event.reason?.stack ?? event.reason).split('\\n').slice(0, 4).join(' ')));
 try { ${theme === 'light' ? "localStorage.setItem('farseed-theme', 'light')" : "localStorage.removeItem('farseed-theme')"}; localStorage.removeItem('farseed-servers'); } catch {}
 window.workers = [];
 globalThis.Worker = class { constructor() { workers.push(this); this.heard = []; } postMessage(message) {
@@ -3011,20 +3040,24 @@ globalThis.Worker = class { constructor() { workers.push(this); this.heard = [];
 // Chrome's answer to the page's storage request, which a scenario can change.
 window.storageGranted = false;
 Object.defineProperty(navigator, 'storage', {configurable: true, value: {persisted: async () => storageGranted, persist: async () => storageGranted}});
-globalThis.fetch = async () => ({ok: false});
+${rentalScenarios[name] ? rentalPage(name) : 'globalThis.fetch = async () => ({ok: false});'}
 addEventListener('DOMContentLoaded', () => {
 ${sources.ui}
 ${sources.boot}
 ${assertMobileLayout.toString()}
 ${screenProblems.toString()}
 const kit = (${flowKit.toString()})();
+${rentalScenarios[name] ? `Object.assign(kit, (${rentalKit.toString()})(kit));` : ''}
+kit.shot = async name => { window.shotWanted = ${Boolean(shots)} && name; while (window.shotWanted) await kit.settled(); };
 const scenario = ${scenarios[name].toString().replace(/^(async )?(\w+)\(/, '$1function (')};
 globalThis.runFlow = async () => { await scenario(kit); return {steps: kit.log.length, theme: document.documentElement.dataset.theme ?? 'dark'}; };
 });`;
       const [width, height] = sizes[theme];
       const page = await browser.open({url, script, width, height});
       try {
-        const result = await page.afterLoad('runFlow()');
+        const running = page.afterLoad('runFlow()');
+        if (shots) await takeShots(page, `${theme}-${width}`, running);
+        const result = await running;
         if (touches[name]) await touchWithKeyboard(browser, page, touches[name], width, Math.round(height / 2));
         if (result?.error) failures.push(`${theme} ${name}: ${result.error.split('\n').slice(0, 2).join(' ')}`);
         else if (page.issues.length) failures.push(`${theme} ${name}: ${page.issues.join('; ')}`);
