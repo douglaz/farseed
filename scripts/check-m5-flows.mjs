@@ -2904,15 +2904,19 @@ const scenarios = {
     message({page_aggregate: {request: fourth.request}});
     check(!visible() && !q('#m14-withheld').checkVisibility(), 'a stale stamp waits for a new report without marking a hit');
     send({...base(), holdings_stamp: 3});
+    const saving = asked().at(-1);
+    check(asked().length === 5 && saving.holdings === 3, 'the new stamp starts a fresh check');
+    // A step saved a secret and sent no report: the answer names the new stamp, and the page asks once more.
+    message({page_aggregate: {request: saving.request, holdings: 4}});
     const beforeLock = asked().at(-1);
-    check(asked().length === 5 && beforeLock.holdings === 3, 'the new stamp starts a fresh check');
+    check(asked().length === 6 && beforeLock.holdings === 4 && !visible(), 'the stamp of an answer starts a fresh check too, and shows nothing yet');
     tap('#tau-lock');
     relock();
     expect('vault-unlock', 'locked with the check unanswered');
     send({...base(), lifecycle_generation: '2'});
     expect('home', 'unlocked in the next worker');
     const fifth = asked().at(-1);
-    check(asked().length === 6 && fifth.request !== beforeLock.request, 'the next worker gets its own check');
+    check(asked().length === 7 && fifth.request !== beforeLock.request, 'the next worker gets its own check');
     message({page_aggregate: {request: beforeLock.request, clean: false}});
     check(document.body.dataset.withheld === 'pending' && !visible(), 'the retired worker\'s answer changes nothing');
     message({page_aggregate: {request: fifth.request, clean: false}});
@@ -2920,9 +2924,9 @@ const scenarios = {
     document.getElementById('tau-poc').append(document.createElement('hr'));
     document.getElementById('tau-poc').lastChild.title = 'changed';
     send({...base(), lifecycle_generation: '2'});
-    check(asked().length === 7, 'a changed page is checked in this generation');
+    check(asked().length === 8, 'a changed page is checked in this generation');
     send({...base(), lifecycle_generation: '3'});
-    check(asked().length === 8, 'a check the worker dropped with its generation is sent again');
+    check(asked().length === 9, 'a check the worker dropped with its generation is sent again');
   },
 };
 

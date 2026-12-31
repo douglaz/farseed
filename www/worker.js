@@ -1,7 +1,7 @@
 // The harness worker alone holds the seed and keys. Only the dedicated seed-backup display
 // carries words to the page; re-entry and passphrase buffers are zero-filled by the module.
 import init, { spec_commit, open, create, unlock, seed_backup_display, seed_backup_answer, seed_backup_reentry, seed_backup_skip, seed_backup_redisplay, setup_approve, setup_answer, bind, goal_request, accept_page_goal, TaskPublication, requirements_answer, delivery_request, retire_runtime, sweep_inference, lifecycle_transition, publication_generation, publish_report, verify_inference_clock, withdraw_reinstall } from './pkg/tau_web.js';
-import { identify_execution, wake_tasks, task_presence, poc_configure, poc_key_is_set, poc_enroll, poc_bind, poc_public_keys, poc_accept, poc_download, poc_machine_files, poc_machine_download, poc_probe, poc_points, publish_task_details, publish_delivery_details, check_page_aggregate } from './pkg/tau_web.js';
+import { identify_execution, wake_tasks, task_presence, poc_configure, poc_key_is_set, poc_enroll, poc_bind, poc_public_keys, poc_accept, poc_download, poc_machine_files, poc_machine_download, poc_probe, poc_points, publish_task_details, publish_delivery_details, check_page_aggregate, page_holdings } from './pkg/tau_web.js';
 import { credit_request, leftover_read } from './pkg/tau_web.js';
 import { relay_pass_request, relay_pass_reply, relay_pass_settle, deployment_configure, provider_configure, provider_key_is_set, provider_visibility, provider_action_delay, provider_request as ask_provider, provider_recovery_check, provisiond_request } from './pkg/tau_web.js';
 // The engine asks one server provider at a time and refuses a second question meanwhile. Each of the two
@@ -167,8 +167,6 @@ if (retirementRequested) {
 let paymentTimer = null;
 let pageVisible = true;
 let lastReport = null;
-// The last old stamp of the saved secrets that the page asked with and that brought it a report.
-let staleHoldings;
 // The newest session list from either a store report or a task publication (End publishes only through the latter),
 // so a fresh key submitted after End is compared with the sessions the page shows, not with a stale store report.
 let latestSessions = null;
@@ -637,18 +635,14 @@ onmessage = async ({ data: envelope }) => {
     if (!exactMembers(request, ['request', 'text', 'holdings']) || typeof request.text !== 'string' ||
         !Number.isSafeInteger(request.holdings) || request.holdings < 1 ||
         typeof request.request !== 'string' || request.request.length !== 36) return;
-    const generation = publication_generation();
-    let clean = false;
-    try { clean = await check_page_aggregate(request.text, BigInt(request.holdings)); } catch { clean = false; }
-    if (retirementRequested) return;
-    postMessage({page_aggregate: {request: request.request, clean}});
-    // No answer: a step saved a secret since the page's last report. One report names the new stamp;
-    // without it the page would stay hidden.
-    const stale = `${generation} ${request.holdings}`;
-    if (clean === undefined && stale !== staleHoldings && pageVisible && lastReport?.state === 'unlocked' && generation === publication_generation()) {
-      staleHoldings = stale;
-      await reportStore(await open(), generation);
-    }
+    let clean = false, holdings;
+    try {
+      clean = await check_page_aggregate(request.text, BigInt(request.holdings));
+      // No answer: a step saved a secret since the page's last report. Without the new stamp the page
+      // would stay hidden; a whole report here would cover the result of that step.
+      if (clean === undefined) holdings = await page_holdings();
+    } catch { clean = false; }
+    if (!retirementRequested) postMessage({page_aggregate: {request: request.request, clean, ...(holdings !== undefined && {holdings: Number(holdings)})}});
     return;
   }
   if (data.delivery_details) {

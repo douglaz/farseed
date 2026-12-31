@@ -1930,7 +1930,7 @@ pub async fn publish_task_details(
 /// The page's assembled output, checked as a whole (`twr-xkh51`). Every publication is checked
 /// before release; a held value that only forms where the page joins separate parts (a heading and
 /// an attribute, adjacent text nodes) is caught here, over the page's own rendered text. Only a yes
-/// or no goes back. A stale snapshot stays pending for the next report.
+/// or no goes back. A stale snapshot stays pending until the page asks with the current stamp.
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub async fn check_page_aggregate(text: String, holdings: u64) -> Option<bool> {
     let local = local();
@@ -1938,6 +1938,15 @@ pub async fn check_page_aggregate(text: String, holdings: u64) -> Option<bool> {
     let store = writer.store()?;
     (store.holdings_stamp() == Some(holdings))
         .then(|| store.check_output_bytes(text.as_bytes()).is_ok())
+}
+
+/// The stamp of what the vault holds now, for a page whose stamp is older: a step may save a secret
+/// and send no report. Only the ordinal crosses, and the page asks for its check again with it.
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub async fn page_holdings() -> Option<u64> {
+    let local = local();
+    let mut writer = local.lock().await;
+    writer.store()?.holdings_stamp()
 }
 
 /// Read one delivery entry or one page of its commands without restoring authority.

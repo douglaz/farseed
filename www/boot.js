@@ -828,6 +828,7 @@ const receivePageAggregate = data => {
   if (!aggregateRequest || data.request !== aggregateRequest.request) return;
   aggregateChecked = {...aggregateRequest, clean: data.clean};
   aggregateRequest = undefined;
+  observeHoldings(data.holdings);
   checkPageAggregate(taskDetailsStore);
   if (document.body.dataset.withheld === 'aggregate') clearDetails();
 };
