@@ -599,7 +599,8 @@ impl<S: Storage> Store<S> {
             .provisiond_read_at(api, origin, Read::Balance, now_ms)
             .await?;
         let phase = match machine["state"].as_str() {
-            Some("deleted" | "cancellation_scheduled") => "gone",
+            Some("deleted") => "gone",
+            Some("cancellation_scheduled") => "deletion_accepted",
             Some(state @ ("running" | "stopped" | "creating" | "failed")) => state,
             _ => machine["phase"].as_str().unwrap_or("unknown"),
         }
@@ -619,6 +620,8 @@ impl<S: Storage> Store<S> {
         balance: Value,
         now_ms: u64,
     ) -> Result<Value, String> {
+        // Only a read that answered has a time.
+        let machine_read_at = machine_read_at.filter(|_| machine["id"].is_string());
         let reads = [&machine, &balance];
         let modes: Vec<_> = self
             .standing_modes(entry)

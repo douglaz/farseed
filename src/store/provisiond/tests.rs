@@ -2608,6 +2608,26 @@ fn provisiond_restored_machine_is_extended_only_under_its_own_opened_balance() {
         let requests = api.requests[opened..].iter();
         requests.filter(|r| r.1.is_some()).count()
     };
+    // A scheduled deletion is not over yet, and a read without an answer has no time.
+    for (reply, phase, at) in [
+        (
+            Some("cancellation_scheduled"),
+            "deletion_accepted",
+            json!(1000),
+        ),
+        (Some("deleted"), "gone", json!(1000)),
+        (None, "no_network", Value::Null),
+    ] {
+        let reply = reply.map(|state| (200, changed("state", json!(state))));
+        answer(&mut api, &reply);
+        balance(&mut api, 100);
+        let view = store.provisiond_machine_status(&mut api, ORIGIN, "machine-a", 1000);
+        let view = block_on(view).unwrap();
+        assert_eq!(
+            (&view["phase"], &view["machine_read_at_ms"]),
+            (&json!(phase), &at)
+        );
+    }
     // Another balance of this origin, or a machine that is gone: no approval.
     for reply in &no_target {
         answer(&mut api, reply);
