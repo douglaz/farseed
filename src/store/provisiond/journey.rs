@@ -1307,6 +1307,42 @@ impl<S: Storage> Store<S> {
         (purchase.vendor_machine.as_deref() == Some(id)).then(|| gone_view(machine, *at))
     }
 
+    fn purchase_with_endpoint(&self, machine: &str) -> Option<(&Purchase, &TargetRecord)> {
+        self.provisiond_purchases
+            .values()
+            .chain(self.provisiond_owned.values())
+            .filter(|p| p.gone.is_none() && p.plan.approval.machine == machine)
+            .find_map(|p| Some((p, p.endpoint.as_ref()?)))
+    }
+
+    /// Saves the server once its first contact is complete. `target` is the purchased endpoint with
+    /// the pin that contact proved.
+    pub(in crate::store) fn save_provisiond_target(&mut self, target: TargetRecord) {
+        let Some(identity) = self
+            .purchase_with_endpoint(&target.machine)
+            .filter(|(_, endpoint)| {
+                TargetRecord {
+                    pin: String::new(),
+                    ..target.clone()
+                } == **endpoint
+            })
+            .map(|(purchase, _)| purchase.plan.identity.clone())
+        else {
+            return;
+        };
+        let Some(pass) = super::super::poc_targets::eligible_pass(self.allocation()).cloned()
+        else {
+            return;
+        };
+        if target.validate().is_err() || self.poc_targets.contains_key(&target.machine) {
+            return;
+        }
+        let machine = target.machine.clone();
+        let record = Self::purchase_target_record(target, identity, pass, None, Access::ad_hoc());
+        self.poc_targets.insert(machine.clone(), record);
+        self.hold_to(&machine, self.pins.clone());
+    }
+
     pub(in crate::store) fn check_provisiond_endpoint(
         &self,
         target: &TargetRecord,

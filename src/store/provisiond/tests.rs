@@ -2,7 +2,7 @@ use super::*;
 use crate::poc::provisioning::provisiond::{Transport, WireReply};
 use std::collections::VecDeque;
 
-const ORIGIN: &str = "https://provider.example.invalid";
+pub(in crate::store) const ORIGIN: &str = "https://provider.example.invalid";
 const TENANT: &str = "00000000-0000-4000-8000-000000000001";
 
 struct Fixed;
@@ -32,16 +32,16 @@ fn reopen(store: &Store<MemoryStorage>) -> Store<MemoryStorage> {
 }
 
 #[derive(Default)]
-struct Script {
-    replies: VecDeque<Option<WireReply>>,
-    requests: Vec<(String, Option<String>, Option<String>)>,
+pub(in crate::store) struct Script {
+    pub(in crate::store) replies: VecDeque<Option<WireReply>>,
+    pub(in crate::store) requests: Vec<(String, Option<String>, Option<String>)>,
     inspect: Option<MemoryStorage>,
-    operation_status: Option<&'static str>,
+    pub(in crate::store) operation_status: Option<&'static str>,
     operation_tenant: Option<&'static str>,
 }
 
 impl Script {
-    fn reply(&mut self, status: u16, value: Value) {
+    pub(in crate::store) fn reply(&mut self, status: u16, value: Value) {
         self.replies.push_back(Some(WireReply {
             status,
             retry_after: None,
@@ -198,7 +198,7 @@ impl Introduction<MemoryStorage> for IntroductionStub {
     }
 }
 
-fn offer() -> Value {
+pub(in crate::store) fn offer() -> Value {
     json!({"provider_account":"lab","id":"fixture","name":"Fixture",
         "image":"fixture-system","architecture":"x86_64","regions":["reg"],"currency":null,
         "recurring_price":{"amount_sats":310,"period":"hour"},"setup_fee_sats":0,
@@ -206,7 +206,7 @@ fn offer() -> Value {
         "traffic_bound":{"limit_bytes":1000},"sold_out":false})
 }
 
-fn approve(store: &mut Store<MemoryStorage>, api: &mut Script, machine: &str) {
+pub(in crate::store) fn approve(store: &mut Store<MemoryStorage>, api: &mut Script, machine: &str) {
     approve_up_to(store, api, machine, 800);
 }
 
@@ -230,7 +230,7 @@ fn approval(machine: &str, cap: u64) -> Approval {
     }
 }
 
-fn account(store: &mut Store<MemoryStorage>) {
+pub(in crate::store) fn account(store: &mut Store<MemoryStorage>) {
     let token = format!("pvd_s_{}", "a".repeat(64));
     block_on(store.save_balance_account(BalanceAccount {
         origin: ORIGIN.into(),
@@ -244,7 +244,7 @@ fn account(store: &mut Store<MemoryStorage>) {
     .unwrap();
 }
 
-fn balance(api: &mut Script, amount: u64) {
+pub(in crate::store) fn balance(api: &mut Script, amount: u64) {
     api.reply(
         200,
         json!({"available_sats":amount,"balance_sats":amount,"committed_sats":0}),
@@ -268,7 +268,7 @@ fn deposit_amount(amount: u64) -> Value {
         "lightning":{"invoice":invoice,"floor_sats":100,"enforced":true}})
 }
 
-fn operation(key: &str, status: &str) -> Value {
+pub(in crate::store) fn operation(key: &str, status: &str) -> Value {
     json!({"id":OP,"kind":"create_machine","tenant":TENANT,"idempotency_key":key,"status":status,
         "terminal":matches!(status,"succeeded"|"failed"),"committed_sats":700,"provider_account":"lab",
         "machine_id":(status == "succeeded").then_some(MACHINE),
@@ -1632,26 +1632,38 @@ fn provisiond_cancelled_invoice_stays_unpayable_after_reload() {
     assert!(view["deposit"]["lightning"]["invoice"].is_string());
 }
 
+pub(in crate::store) fn advance_machine(
+    store: &mut Store<MemoryStorage>,
+    api: &mut Script,
+) -> Value {
+    block_on(store.provisiond_advance(
+        api,
+        &mut super::journey::CertificateIntroduction,
+        ORIGIN,
+        false,
+        false,
+        1000,
+    ))
+    .unwrap()
+}
+
 fn review_pending_handover() -> (Store<MemoryStorage>, Script, Value) {
     let mut store = ready();
     account(&mut store);
     let mut api = Script::default();
     approve(&mut store, &mut api, "machine-a");
-    balance(&mut api, 800);
+    let endpoint = order_to_endpoint(&mut store, &mut api);
+    (store, api, endpoint)
+}
+
+pub(in crate::store) fn order_to_endpoint(
+    store: &mut Store<MemoryStorage>,
+    api: &mut Script,
+) -> Value {
+    balance(api, 800);
     api.reply(200, json!({"offers":[offer()]}));
     api.operation_status = Some("queued");
-    let advance = |store: &mut Store<MemoryStorage>, api: &mut Script| {
-        block_on(store.provisiond_advance(
-            api,
-            &mut super::journey::CertificateIntroduction,
-            ORIGIN,
-            false,
-            false,
-            1000,
-        ))
-        .unwrap()
-    };
-    advance(&mut store, &mut api);
+    advance_machine(store, api);
     let order = api.requests.last().unwrap().2.clone().unwrap();
     api.reply(200, operation(&order, "succeeded"));
     api.reply(
@@ -1659,9 +1671,9 @@ fn review_pending_handover() -> (Store<MemoryStorage>, Script, Value) {
         json!({"id":MACHINE,"state":"running","public_ips":["192.0.2.8"],
         "provider_account":"lab","region":"reg","committed_sats":0}),
     );
-    let view = advance(&mut store, &mut api);
+    let view = advance_machine(store, api);
     assert_eq!(view["phase"], "first_contact");
-    (store, api, view["endpoint"].clone())
+    view["endpoint"].clone()
 }
 
 fn unfinished_delete() -> DeleteApproval {
@@ -2337,4 +2349,60 @@ fn provisiond_extension_funding_keeps_grace_and_the_approved_send_separate() {
     ))
     .unwrap();
     assert_ne!(next["extension_key"], offline["extension_key"]);
+}
+
+/// The first contact as the connection records it: the certificate's key, then its removal.
+pub(in crate::store) fn accept_certificate(store: &mut Store<MemoryStorage>, endpoint: &Value) {
+    let endpoint: crate::poc::targets::TargetRecord =
+        serde_json::from_value(endpoint.clone()).unwrap();
+    let contact = block_on(store.bind_first_contact(&endpoint)).unwrap();
+    assert_eq!(contact.endpoint, endpoint);
+    let binding = store.certificate_binding(&endpoint.machine).unwrap();
+    block_on(
+        store.write_host_certificate(crate::store::host_certificate::Record::Consumed {
+            binding,
+            route: crate::store::host_certificate::Route::AttestCertificate,
+            installation: 0,
+            fingerprint: format!("SHA256:{}", "A".repeat(43)),
+        }),
+    )
+    .unwrap();
+}
+
+#[test]
+fn provisiond_server_is_saved_once_its_certificate_is_removed() {
+    let (mut store, _, endpoint) = review_pending_handover();
+    accept_certificate(&mut store, &endpoint);
+    let mut store = reopen(&store);
+    assert!(
+        store.poc_target("machine-a").is_none(),
+        "not before the removal"
+    );
+    block_on(store.host_certificate_removed("machine-a", 0)).unwrap();
+    let mut wanted: crate::poc::targets::TargetRecord = serde_json::from_value(endpoint).unwrap();
+    wanted.pin = format!("SHA256:{}", "A".repeat(43));
+    let mut loaded = reopen(&store);
+    for store in [&mut store, &mut loaded] {
+        assert_eq!(store.poc_target("machine-a"), Some(&wanted));
+        block_on(store.poc_bind("machine-a")).unwrap();
+    }
+}
+
+#[test]
+fn provisiond_deleted_server_is_not_saved() {
+    let (mut store, mut api, endpoint) = review_pending_handover();
+    accept_certificate(&mut store, &endpoint);
+    api.reply(
+        200,
+        json!({"id":MACHINE,"state":"deleted","public_ips":[],"provider_account":"lab",
+            "region":"reg","committed_sats":0,"end_reason":"customer"}),
+    );
+    balance(&mut api, 800);
+    let view =
+        block_on(store.provisiond_machine_status(&mut api, ORIGIN, "machine-a", 2000)).unwrap();
+    assert_eq!(view["phase"], "gone");
+    let _ = block_on(store.host_certificate_removed("machine-a", 0));
+    for store in [&store, &reopen(&store)] {
+        assert!(store.poc_target("machine-a").is_none());
+    }
 }

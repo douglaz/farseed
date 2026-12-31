@@ -215,7 +215,7 @@ fn certificate_key(
 }
 
 impl<S: Storage> Store<S> {
-    fn certificate_binding(&self, machine: &str) -> Option<Binding> {
+    pub(super) fn certificate_binding(&self, machine: &str) -> Option<Binding> {
         let approved = self.dispatch.approved_entries.get(machine)?;
         Some(Binding {
             machine: machine.into(),
@@ -563,7 +563,7 @@ impl<S: Storage> Store<S> {
         .await
     }
 
-    async fn write_host_certificate(&mut self, record: Record) -> Result<(), String> {
+    pub(super) async fn write_host_certificate(&mut self, record: Record) -> Result<(), String> {
         let change = self.check_host_certificate_record(&record)?;
         self.commit(&Event::HostCertificate(record)).await?;
         self.apply_host_certificate_record(change);
@@ -719,6 +719,20 @@ impl<S: Storage> Store<S> {
     ) {
         if let Some(book) = book {
             self.hold_to(&intro.binding.machine, book);
+        }
+        // The server a purchase introduced is saved with the key its certificate vouched for. Both
+        // come from records that are already durable, so a reload saves it again by itself.
+        if let State::Consumed {
+            fingerprint: Some(fingerprint),
+            removed: true,
+            ..
+        } = &intro.state
+            && let Some(contact) = &intro.endpoint
+        {
+            self.save_provisiond_target(TargetRecord {
+                pin: fingerprint.clone(),
+                ..contact.endpoint.clone()
+            });
         }
         self.certificate_introductions
             .retain(|old| old.binding.identity != intro.binding.identity);

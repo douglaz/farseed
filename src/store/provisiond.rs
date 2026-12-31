@@ -1726,7 +1726,7 @@ fn safe_view<S: Storage>(store: &Store<S>, value: &Value) -> bool {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests;
+pub(in crate::store) mod tests;
 
 impl<S: Storage> Store<S> {
     /// A separate press opens an activation deposit when the provider gates its catalogue.
