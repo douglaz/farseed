@@ -512,6 +512,13 @@ export const rentalScenarios = {
     await press('Delete this server');
     expect('rented-server', 'its deletion');
     says('Delete server-1 at 192.0.2.10');
+    document.querySelector('#m16-delete').click();
+    await press('Delete server');
+    world.machine = running({phase: 'gone'}, {state: 'deleted', end_reason: 'customer'});
+    world.status = {...world.status, phase: 'enrolled', machines: []};
+    await later();
+    says('You deleted it.');
+    says('Choose a new server');
   },
   // A payment request that was refused stays refused until the person asks for a new one.
   async rentalPaymentRefused({open, check, asks, press, says, account, invoice, orderSmall, comeBack}) {
@@ -1391,18 +1398,30 @@ export const rentalScenarios = {
   },
 
   // The setup of a server that the provider deleted is not called unfinished on the first screens.
-  async rentalDeletedSetup({q, open, check, says, world, owned, running, openServer, serve, visible}) {
+  async rentalDeletedSetup({q, open, check, says, world, owned, running, openServer, serve, visible, send, report, settled}) {
     const goal = 'Install and configure these selected tools on this machine: Hermes, Codex.\nStep 1 (Pre-change restore point): Verified restore point 20261222T230000Z-a1b2c3d4 was saved on this server before this change; keep it untouched.';
-    await open(owned({sessions: [], tasks: [{id: 't1', revision: 3, machine: 'server-1', start_session: 's1', status: 'paused', pause_reason: 'Stopped.', goal, requests: 0, steps: 1,
-      limits: {requests: 100, steps: 200}, completed: [], verification: [], cycle_timings: []}]}));
+    const vault = owned({sessions: [], tasks: [{id: 't1', revision: 3, machine: 'server-1', start_session: 's1', status: 'paused', pause_reason: 'Stopped.', goal, requests: 0, steps: 1,
+      limits: {requests: 100, steps: 200}, completed: [], verification: [], cycle_timings: []}]}), unfinished = () => report(vault);
+    await open(vault);
     await openServer(running());
     const home = async () => { workspace.go('home'); await serve(); };
     await home();
     check(visible(q('#m15-work')) && q('#m15-work-state').textContent === 'The setup of server-1 is not finished.', 'a server that runs');
     await openServer(running({phase: 'gone'}, {state: 'deleted', end_reason: 'customer'}));
     says('You deleted it.');
-    await home();
-    check(!visible(q('#m15-work')), `a server that is gone: ${q('#m15-work').innerText}`);
+    // The same after the vault was opened anew: the orders name it no more, and the page asks once.
+    for (const again of [false, true]) {
+      if (again) {
+        world.status = {...world.status, phase: 'enrolled', machines: []};
+        send({state: 'locked', seed_backup_stage: 'inactive'});
+        await settled();
+        send(unfinished());
+        await serve();
+      }
+      await home();
+      check(!visible(q('#m15-work')), `a server that is gone: ${q('#m15-work').innerText}`);
+      check(q('[data-machine-name="server-1"] .pill').textContent === 'Deleted', `Home says so: ${q('[data-machine-name="server-1"]').innerText}`);
+    }
   },
   // STA-24: a command without a result holds more time and the deletion back, until the person goes on without it.
   async rentalOpenCommand({q, open, check, asks, says, seen, press, send, report, serve, world, owned, running, openServer, visible, shot}) {

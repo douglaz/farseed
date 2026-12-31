@@ -51,8 +51,9 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   const vendorId = name => rental(name)?.vendor_id ?? vault().status.machines?.find(server => server.machine === name)?.vendor_id ?? seen.get(name)?.machine?.id;
   const holds = name => vault().report.sessions?.some(session => session.session_state !== 'ended' && session.bound_set?.includes(name));
   // The orders are read after each step, and may name a server that the vault's last report does not know yet.
-  const bought = name => Boolean(rental(name) || vault().status.machines?.some(server => server.machine === name)
-    || vault().report.setup?.some(row => row.entry?.vendor === 'provisiond' && row.entry.machine === name));
+  // After a deletion they name it no more: what the provider said last still belongs on its page.
+  const orders = () => (vault().report.setup ?? []).filter(row => row.entry?.vendor === 'provisiond').map(({entry}) => entry);
+  const bought = name => Boolean(rental(name) || seen.has(name) || [...vault().status.machines ?? [], ...orders()].some(server => server.machine === name));
   // The weaker modes that stand on a server. Both approvals name them again.
   const modes = view => (view?.standing_modes ?? []).map(({mode}) => mode);
   const stillTrue = () => (got()?.standing_modes ?? []).map(({label}) => `Still true for this server: ${label.toLowerCase()}.`);
@@ -113,15 +114,16 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     if (machine === here.machine) again(works ? RENTED_PACE.working : wait ? 0 : pace(got()), read);
     return wait ? undefined : seen.get(machine);
   }
-  // Each server once after the vault opens, so that Home can say that a paid time is over.
+  // Each server once after the vault opens, so that Home can say that a paid time is over, or that a server was deleted.
   async function readAll() {
     const {status, report} = vault();
-    for (const server of [...status.machines ?? [], ...(status.account ? report.poc_targets ?? [] : []).filter(server => rental(server.machine))]) {
+    const servers = [...status.machines ?? [], ...(status.account ? [...(report.poc_targets ?? []).filter(server => rental(server.machine)), ...orders()] : [])];
+    for (const machine of new Set(servers.map(server => server.machine))) {
       if (quiet()) return;
-      if (seen.has(server.machine)) continue;
-      const view = await ask('machine_status', {machine: server.machine});
+      if (seen.has(machine)) continue;
+      const view = await ask('machine_status', {machine});
       if (view.dropped) return;
-      if (!view.error) seen.set(server.machine, view);
+      if (!view.error) seen.set(machine, view);
     }
   }
 
