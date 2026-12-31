@@ -234,12 +234,12 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     const done = await step(at, 'settle_commands', {machine: at.machine, calls});
     if (done.dropped) return;
     if (!done.error) held = undefined;
-    await read(at);
-    // An error may hide that the choice was saved. Only what is open now shows it.
+    // An error may hide that the choice was saved. Only a new read shows it.
+    const view = await read(at);
     const open = openCommands(), one = calls.length === 1;
     at.note = done.error === WORKING ? NOT_SENT
       : !done.error ? `Farseed goes on without ${one ? 'that result' : 'those results'}. Nothing was deleted, and no time was added.`
-      : ['silent', 'working'].includes(state(got(at))) ? 'We do not know yet if your choice was saved.'
+      : !view || ['silent', 'working'].includes(state(view)) ? 'We do not know yet if your choice was saved.'
       : calls.every(call => open.includes(call)) ? 'Nothing was changed. Look at the open commands again.'
       : `${one ? 'That command is' : 'Those commands are'} not open any more. Nothing was deleted, and no time was added.`;
   }
@@ -294,8 +294,8 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     el(box, 'h2', one ? 'A command on this server has no result' : `${calls.length} commands on this server have no result`);
     el(box, 'p', `${one ? 'It' : 'They'} may have run, and may still run late. Farseed will not know. Until you go on without ${one ? 'its result' : 'their results'}, ${rental(here.machine) ? '' : 'the server cannot be deleted and '}no time can be added.`);
     el(box, 'p', `Open: ${calls.map(call => `command ${call}`).join(', ')}`, 'hint');
-    const before = (got().extension.standing_calls ?? []).map(({call}) => call).filter(call => !calls.includes(call));
-    if (before.length) el(box, 'p', `You went on earlier without ${before.map(call => `command ${call}`).join(', ')}. This choice replaces that one.`);
+    const before = (got().extension.standing_calls ?? []).filter(({call}) => !calls.includes(call));
+    if (before.length) el(box, 'p', `This choice replaces an earlier one about ${before.map(({call, kind}) => kind === 'destroy' ? 'your deletion request' : `command ${call}`).join(', ')}.`);
     // The tick belongs to these commands: a redrawn screen keeps it only for the same ones.
     ticked(box, `m16-open-${calls.join('-')}`, one ? 'I go on without knowing if it ran.' : 'I go on without knowing if they ran.', one ? 'Go on without its result' : 'Go on without their results', at => goOn(at, calls));
     el(box, 'p', 'This deletes nothing and adds no time.', 'hint');

@@ -1291,6 +1291,7 @@ fn provisiond_lost_delete_stops_contact_only_after_exact_deletion_evidence() {
         block_on(store.provisiond_machine_status(&mut api, ORIGIN, "machine-a", 2100)).unwrap();
     assert_eq!(view["deletion"]["phase"], "deletion_unknown");
     assert_eq!(view["phase"], "stopped");
+    assert_eq!(store.provisiond_status(ORIGIN)["gone"], json!([]));
 
     // The exact read ends the server's duties only once it is recorded.
     api.reply(200, json!({"operations":[],"next_cursor":null}));

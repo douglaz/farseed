@@ -930,6 +930,11 @@ export const rentalScenarios = {
     world.answers = {extension_price: () => ({error: 'refused'})};
     await press('Add time');
     says('Farseed could not ask for the price. Nothing was approved.');
+    // A vault that was restored cannot delete the server, with or without an open command.
+    world.answers = {extension_price: () => ({phase: 'extension_waiting_for_command', waiting_for_commands: [{call: 57, kind: 'exec'}]})};
+    await openServer(running({extension: world.answers.extension_price()}));
+    await press('Add time');
+    says('Until you go on without its result, no time can be added.');
     await openServer(unread('unknown'));
     says('Another balance may have paid for it, or the server is gone.');
     // A state without words here is no missing server.
@@ -1488,11 +1493,12 @@ export const rentalScenarios = {
     check(!seen().includes('has no result'), 'nothing is open any more');
     // One more command is lost later: the new choice takes the place of the one that stands, and says so.
     const later = waits(61);
-    later.extension.standing_calls = [{call: 57, kind: 'exec'}];
-    for (const [machine, text] of [[running(), 'That command is not open any more.'], [{error: 'lost'}, 'We do not know yet if your choice was saved.']]) {
+    later.extension.standing_calls = [{call: 57, kind: 'exec'}, {call: 58, kind: 'destroy'}];
+    for (const [machine, text] of [[running(), 'That command is not open any more.'], [{error: 'lost'}, 'We do not know yet if your choice was saved.'],
+      [{phase: 'rate_limited', retry_at_ms: Date.now() + 60000}, 'We do not know yet if your choice was saved.']]) {
       await openServer(running(later));
       await start();
-      says('You went on earlier without command 57. This choice replaces that one.');
+      says('This choice replaces an earlier one about command 57, your deletion request.');
       // The answer is lost. Only what the next read shows is said.
       world.answers = {settle_commands: () => { world.machine = machine; return {error: 'lost'}; }};
       q('[id^=m16-open]').click();
