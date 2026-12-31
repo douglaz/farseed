@@ -23,7 +23,11 @@ export function rentalKit({q, check, message, posted, settled, base, send, scree
     advance: invoice(),
   };
   const answers = {
-    status: () => world.status,
+    // As the engine does, it leaves out what only an order has while there is none.
+    status: () => {
+      const {approval, open_lost_order, machines, ...rest} = world.status, order = Boolean(approval || machines.length || !['no_account', 'enrolled', 'funding', 'closed'].includes(rest.phase));
+      return {...rest, ...(rest.phase !== 'no_account' && {machines}), ...(order && {approval, open_lost_order})};
+    },
     enrol: () => { world.status = {...world.status, enrollment_id: 'e1'}; return {enrollment_id: 'e1'}; },
     show_recovery: () => ({enrollment_id: 'e1', recovery: 'pvd_r_' + 'f'.repeat(64)}),
     confirm_recovery_saved: () => { world.status = {...world.status, enrollment_id: undefined, phase: 'enrolled', account: true, recovery_confirmed: true}; return {confirmed: true}; },
@@ -74,9 +78,10 @@ export function rentalKit({q, check, message, posted, settled, base, send, scree
     }
   };
   let last;
-  // As the vault does, the report names no list of servers when there is none.
+  // As the vault does, the report has a row for each server that was approved, and names no list of saved servers when there is none.
   const report = (more = {}) => {
-    last = {...base(), provider_configuration: {recorded: true, paid_relay: 'wss://relay.example/', paid_relay_index: 0}, setup: [], ...more};
+    last = {...base(), provider_configuration: {recorded: true, paid_relay: 'wss://relay.example/', paid_relay_index: 0},
+      setup: [...new Set([world.status.approval, ...world.status.machines].filter(Boolean).map(({machine}) => machine))].map(machine => ({...setup[0], entry: {...setup[0].entry, machine}})), ...more};
     if (!last.poc_targets?.length) delete last.poc_targets;
     return last;
   };
@@ -406,7 +411,7 @@ export const rentalScenarios = {
     await orderSmall();
     expect('rent-pay', 'the payment');
     const {approval} = world.status;
-    const at = Date.now(), later15 = at + 900000;
+    const at = Date.now();
     const again = async (name, answer, texts, status = {}, more) => {
       world.status = {...world.status, phase: 'approved', approval, machines: [], ...status};
       world.advance = answer;
@@ -437,7 +442,7 @@ export const rentalScenarios = {
     check(asks('advance').at(-1).another_deposit === true, 'a new invoice only on a press');
     await again('C4', {unknown: true}, ['No answer from the provider', 'nothing to pay'], {phase: 'funding'});
     await again('C4b', {...invoice(), above_approval: true}, ['You need a smaller invoice now'], {phase: 'funding'});
-    await again('C5', {phase: 'unknown', unknown: true, order_key: 'k1'}, ['We do not know yet if your order arrived', 'will not order a second time'], {phase: 'unknown'});
+    await again('C5', {phase: 'unknown', unknown: true}, ['We do not know yet if your order arrived', 'will not order a second time'], {phase: 'unknown'});
     check(window.putOff.length === 1, 'an unknown order is read again by itself');
     await again('C6', {phase: 'order_not_found', order_key: 'k1', observed_at_ms: at}, ['The provider shows no order from you', 'Then you have two servers'], {phase: 'order_not_found'});
     await again('C7', {phase: 'terms_changed', offer: offer('small', 2, 4, 40)}, ['The price changed while you were paying', 'was at most 11,000 sats and is now at most 13,000 sats'], {phase: 'terms_changed'},
@@ -468,7 +473,7 @@ export const rentalScenarios = {
     await press('Order again');
     check(asks('dispose_order').length === 1 && asks('dispose_order')[0].order_key === 'k1', 'the lost order is given up once');
     expect('rent-confirm', 'a new approval');
-    await again('C10', {refused: {reason: {rate_limited: {retry_after_ms: 900000}}, observed_at_ms: at}, retry_at_ms: later15}, ['The provider asks us to wait', 'You can try again from'], {phase: 'approved'});
+    await again('C10', {refused: {reason: {rate_limited: {retry_after_ms: 900000}}, observed_at_ms: at}}, ['The provider asks us to wait', 'You can try again from'], {phase: 'approved'});
     check([...document.querySelectorAll('#m16-order button')].at(-1).disabled && !/by itself/.test(q('#m16-order').innerText), 'the time is named and nothing goes on by itself');
   },
 
