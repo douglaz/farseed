@@ -152,9 +152,11 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     busy = true;
     note = '';
     pause();
-    draw();
-    await loop;
-    try { if (mark === epoch) await act(); } finally {
+    try {
+      draw();
+      await loop;
+      if (mark === epoch) await act();
+    } finally {
       busy = false;
       draw();
       if (part && !part.hidden && document.activeElement === document.body) {
@@ -211,7 +213,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   }
   // A read that nobody pressed for: it waits for the one under way and takes no button away.
   function background(act) {
-    if (!busy) loop = loop.then(act).then(draw);
+    if (!busy) loop = loop.then(act).then(draw).catch(() => {});
   }
   function pause() {
     clearTimeout(timer);

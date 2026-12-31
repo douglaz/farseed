@@ -143,7 +143,35 @@ export function rentalKit({q, check, message, posted, settled, base, send, scree
     // With an open session the server opens on its work.
     if (document.body.dataset.screen === 'installing') { q('#m4-back').click(); await serve(); }
   };
-  return {running, owned, openServer, iso, day, offer, invoice, endpoint, world, asks, serve, report, open, later, account, seen, says, cards, press, tick, orderSmall, hide, comeBack};
+  const unpinned = {standing_modes: [{mode: 'no_artifact_pin', label: 'An installation with no artifact pin'}]};
+  // Two rented servers, and answers that are held back until the person has gone on.
+  const twoServers = async () => {
+    const {setup: [row], poc_targets: [target]} = owned(), names = ['server-1', 'server-2'], reads = {};
+    account({phase: 'first_contact', machines: names.map((machine, at) => ({machine, vendor_id: `v${at + 1}`}))});
+    const machine_status = ({machine}) => (reads[machine] ?? running)({}, {id: `v${machine.at(-1)}`});
+    const all = () => report({setup: names.map(machine => ({...row, entry: {...row.entry, machine}})), poc_targets: names.map(machine => ({...target, machine}))});
+    world.answers = {machine_status};
+    await open(all());
+    const click = async text => {
+      [...document.querySelectorAll('[data-rental-part] button')].filter(node => visible(node) && node.textContent === text).at(-1).click();
+      await serve();
+    };
+    return {all, reads, click,
+      hold: action => { world.answers = {machine_status, [action]: () => undefined}; },
+      release: async (action, reply) => {
+        const {request} = posted().map(item => item.request?.provisiond).filter(item => item?.ask.action === action).at(-1);
+        world.answers = {machine_status};
+        message({provisiond: {request, ...reply}});
+        await serve();
+      },
+      show: async name => { workspace.go('home'); await serve(); workspace.showServer(name); await serve(); },
+      deletion: async () => {
+        for (const fold of document.querySelectorAll('#m16-server details')) fold.open = true;
+        await press('Delete server');
+        q('#m16-delete').click();
+      }};
+  };
+  return {running, owned, unpinned, twoServers, openServer, iso, day, offer, invoice, endpoint, world, asks, serve, report, open, later, account, seen, says, cards, press, tick, orderSmall, hide, comeBack};
 }
 
 // Without a complete set of settings the page is as it was: nothing drawn, nothing asked.
@@ -764,6 +792,149 @@ export const rentalScenarios = {
     tap('#m4-back');
     says('Deleted');
     void invoice;
+  },
+
+  // A press belongs to the server and the screen it was made on, also when the person has gone on meanwhile.
+  async rentalPressOther({q, expect, check, asks, press, hide, send, serve, running, unpinned, twoServers}) {
+    const {all, reads, hold, release, click, show, deletion} = await twoServers();
+    await show('server-1');
+    await deletion();
+    // A read is under way when the deletion is pressed, and the other server is opened before it ends.
+    hold('machine_status');
+    hide(true);
+    hide(false);
+    send(all());
+    await serve();
+    await click('Delete server');
+    await show('server-2');
+    await release('machine_status', running());
+    check(asks('delete').length === 0, `another server was deleted: ${JSON.stringify(asks('delete'))}`);
+    expect('machine-detail', 'the other server stays open');
+    // What was drawn beside the tick is what is approved, also when the server says something new meanwhile.
+    await deletion();
+    check(q('#m16-job').innerText.includes('v2'), 'the ID beside the tick');
+    reads['server-2'] = (more, server) => running({...more, ...unpinned}, server);
+    await press('Delete server');
+    const {approval} = asks('delete').at(-1);
+    check(approval.machine === 'server-2' && approval.vendor_id === 'v2' && approval.modes.length === 0, 'the approval beside the tick');
+  },
+  // An answer that comes late goes on with nothing, and is kept for its own server.
+  async rentalLateAnswers({expect, check, asks, press, world, twoServers}) {
+    const {hold, release, click, show, deletion} = await twoServers();
+    await show('server-1');
+    await press('Add time');
+    hold('approve_extension');
+    await click('Approve and pay');
+    await show('server-2');
+    const before = asks('machine_status').length;
+    await release('approve_extension', {phase: 'extension_approved'});
+    check(asks('advance_extension').length === 0, 'no payment for a screen that was left');
+    check(asks('machine_status').slice(before).some(ask => ask.machine === 'server-1'), 'the first server is read again');
+    expect('machine-detail', 'the person stays where they are');
+    await show('server-1');
+    const priced = asks('quote').length;
+    hold('read');
+    await click('Add time');
+    workspace.go('home');
+    await release('read', {offers: world.offers});
+    check(asks('quote').length === priced, 'no price for a screen that was left');
+    await show('server-1');
+    await deletion();
+    hold('delete');
+    await click('Delete server');
+    workspace.go('home');
+    await release('delete', {phase: 'deletion_accepted'});
+    expect('home', 'a deletion does not call the person back');
+  },
+  // Hidden during the first read of a server, the page asks nothing until it is back.
+  async rentalHidden({open, check, asks, says, settled, serve, hide, send, report, world, owned}) {
+    world.answers = {machine_status: () => undefined};
+    await open(owned());
+    workspace.showServer('server-1');
+    await serve();
+    hide(true);
+    await settled();
+    const before = asks('machine_status').length;
+    await settled();
+    check(asks('machine_status').length === before, 'a hidden page asks nothing');
+    world.answers = undefined;
+    hide(false);
+    send(report(owned()));
+    await serve();
+    says('Paid until about');
+  },
+  // The balance is opened again on the server's page, and on the price of more time.
+  async rentalReopened({q, open, check, asks, says, press, world, running, owned, openServer}) {
+    await open(owned());
+    await openServer({phase: 'credential_rejected', machine: {phase: 'credential_rejected'}});
+    const reopen = async () => {
+      says('This browser can no longer open your balance');
+      world.balance = {available_sats: 4000};
+      world.machine = running();
+      world.answers = {restore: () => ({restored: true})};
+      q('#m16-reopen-code').value = 'pvd_r_code';
+      await press('Open balance');
+      world.answers = undefined;
+    };
+    await reopen();
+    says('Paid until about');
+    world.balance = {phase: 'credential_rejected'};
+    await press('Add time');
+    await reopen();
+    says('At most 11,000 sats.');
+    check(asks('advance_extension').length === 0 && asks('approve_extension').length === 0, 'no payment without an approval');
+  },
+  // A wait and a paid time end by the clock alone.
+  async rentalClock({q, open, check, says, press, later, world, running, owned, openServer, iso, invoice}) {
+    const last = slot => [...document.querySelectorAll(`${slot} button`)].at(-1);
+    world.machine = {phase: 'rate_limited', machine: {phase: 'rate_limited', retry_at_ms: Date.now() + 10000}};
+    await open(owned());
+    await openServer(world.machine);
+    check(last('#m16-server').textContent === 'Try again' && last('#m16-server').disabled, 'the server’s page waits');
+    await later();
+    check(!last('#m16-server').disabled, 'and stops waiting');
+    await openServer(running());
+    await press('Add time');
+    world.more = {phase: 'extension_refused', approval: {max_commitment_sats: 11000}, retry_at_ms: Date.now() + 10000, answer: {refused: {reason: {ceiling_exceeded: {retry_after_ms: 10000}}, observed_at_ms: Date.now()}}};
+    await press('Approve and pay');
+    check(last('#m16-job').textContent === 'Try again' && last('#m16-job').disabled, 'not before its time');
+    await later();
+    says('You can try again now.');
+    check(!last('#m16-job').disabled, 'after its time');
+    world.more = invoice({id: 'd2', requested_sats: 7000});
+    q('#m4-back').click();
+    await openServer(running({}, {state: 'stopped', grace: {ends_at: iso(Date.now() + 10000)}, committed_sats: 0}));
+    await press('Add time and switch it on');
+    says('At most 11,000 sats.');
+    await later();
+    says('It is too late to add time');
+  },
+  // After an error the page says what the worker shows, and no more.
+  async rentalErrors({q, open, check, says, seen, press, world, running, owned, openServer, iso, unpinned}) {
+    await open(owned());
+    await openServer(running());
+    await press('Add time');
+    world.more = {error: 'refused'};
+    world.machine = running({extension: {phase: 'extension_approved', approval: {modes: []}}, ...unpinned});
+    await press('Approve and pay');
+    says('Your approval no longer matches this server. Approve again.');
+    check(!seen().includes('does not answer'), 'the provider is not blamed');
+    const grace = running({}, {state: 'stopped', grace: {ends_at: iso(Date.now() + 3600000)}, committed_sats: 0});
+    for (const [action, view, text] of [['delete', grace, 'Nothing was deleted.'], ['delete', {error: 'timeout'}, 'We do not know yet if your deletion arrived.'],
+      ['delete', running({deletion: {phase: 'delete_approved'}}), 'We do not know yet if your deletion arrived.'],
+      ['approve_extension', running(), 'Nothing was approved.'], ['approve_extension', {error: 'timeout'}, 'We do not know yet if more time was approved.']]) {
+      await openServer(running());
+      if (action === 'delete') {
+        for (const fold of document.querySelectorAll('#m16-server details')) fold.open = true;
+        await press('Delete server');
+        q('#m16-delete').click();
+      } else await press('Add time');
+      world.answers = {[action]: () => ({error: 'timeout'})};
+      world.machine = view;
+      await press(action === 'delete' ? 'Delete server' : 'Approve and pay');
+      world.answers = undefined;
+      says(text);
+    }
   },
 
   // Deleting: one approval, a lost answer, a request that never arrived, and a server that never proved itself.
