@@ -17,6 +17,7 @@ const askProvisiond = async (request, current) => {
     catch (error) {
       if (error !== 'Provisioning is already working; wait for its report.' || !current()) throw error;
       await new Promise(resolve => setTimeout(resolve, 300));
+      if (!current()) throw error;
     }
   }
 };

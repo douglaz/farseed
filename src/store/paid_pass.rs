@@ -648,6 +648,10 @@ impl<S: Storage> Store<S> {
                     {
                         return Err(ORDERED.into());
                     }
+                    // An order given up as lost may have turned up since the pass was staged.
+                    if self.provisiond_needs_other_relay(&pending.pass.relay_locator.url) {
+                        return Err(ORDERED.into());
+                    }
                     blockers()?;
                     if pending.lapsed {
                         return Err("The replacement relay pass can no longer be used.".into());

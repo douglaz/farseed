@@ -380,7 +380,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     readBalance();
   }
   async function readBalance() {
-    if (!status.account || status.closed) return;
+    if (!status.account || status.closed || quiet > Date.now()) return;
     const got = await ask('read', {request: {read: 'balance'}});
     if (got.dropped) return;
     balance = got;
@@ -447,8 +447,14 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   async function place() {
     const {card, machine} = order;
     free = {at: 0};
-    balance = await ask('read', {request: {read: 'balance'}});
+    // During a wait the provider is not asked: the person sees it and presses again after it.
+    balance = quiet > Date.now() ? {phase: 'rate_limited', retry_at_ms: quiet} : await ask('read', {request: {read: 'balance'}});
     if (balance.dropped) return;
+    if (balance.phase === 'rate_limited') {
+      answer = balance;
+      retry = place;
+      return workspace.showRental(machine);
+    }
     // A first payment above the approved total is approved with its number in sight.
     if (balance.activation_minimum_sats > card.total && order.minimum !== balance.activation_minimum_sats) {
       order.minimum = balance.activation_minimum_sats;
@@ -1085,8 +1091,10 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     reviewing: () => mine && Boolean(order) && workspace.view() === 'rent-confirm',
     // Before a relay pass is sold for this order: is the size still for sale as it is shown?
     async stillForSale() {
-      const {card} = order;
+      const {card} = order, reviewed = order;
       await load();
+      // The person may have chosen another server meanwhile.
+      if (order !== reviewed) return false;
       const now = cards.find(item => item.key === card.key);
       if (now) order = {...order, card: now};
       draw();

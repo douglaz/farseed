@@ -784,6 +784,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     draft = {action, machine, tools: chosen, extra: custom.value.trim()};
   }
 
+  // What a rented server is for: the request from the chat, or the picked tools.
+  function setRentalGoal() {
+    setGoal('bundle');
+    if (chatRequest) draft = {action: 'request', machine, tools: [], extra: chatRequest};
+  }
+
   // Work that needs an AI: straight on when one is on; a rented server's path has its own credit
   // step; otherwise the AI gate asks for credit or an own endpoint, then the work goes on.
   function prepareWork() {
@@ -3716,7 +3722,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       if (!ready) return;
       path = 'rent';
       machine = name;
-      setGoal('bundle');
+      setRentalGoal();
       go('rent-pay');
     },
     // The rented server is saved. Its setup opens where the person watched the order.
@@ -3733,7 +3739,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       if (purchase().phase === 'terms_changed') return;
       machine = name;
       path = 'rent';
-      if (view === 'rent-confirm') setGoal('bundle');
+      if (view === 'rent-confirm') setRentalGoal();
     },
     // Before the engine is up, the browser's storage already shows whether a vault can exist.
     noVault() {

@@ -2611,6 +2611,32 @@ fn provisiond_late_order_can_go_back_to_its_relay() {
 }
 
 #[test]
+fn provisiond_late_order_holds_a_staged_change_of_the_relay() {
+    let [old, new] = RELAYS;
+    let (mut store, mut api) = paid_order();
+    balance(&mut api, 800);
+    api.reply(200, json!({"offers":[offer()]}));
+    api.replies.push_back(None);
+    assert_eq!(advance_machine(&mut store, &mut api)["unknown"], true);
+    let order = api.requests.last().unwrap().2.clone().unwrap();
+    lose_for_good(&mut store, &mut api, &order);
+    approve_on(&mut store, &mut api, "machine-b", old);
+    stage_relay(&mut store, new).unwrap();
+    switch_relay(&mut reopen(&store), new).unwrap();
+    api.reply(
+        200,
+        json!({"operations":[operation(&order, "running")],"next_cursor":null}),
+    );
+    api.reply(200, operation(&order, "running"));
+    assert_eq!(
+        advance_with(&mut store, &mut api, None)["phase"],
+        "operation"
+    );
+    assert!(switch_relay(&mut store, new).is_err());
+    assert!(switch_relay(&mut reopen(&store), new).is_err());
+}
+
+#[test]
 fn provisiond_order_over_a_relay_set_by_hand_and_a_new_pass_exclude_each_other() {
     let (mut store, mut api) = paid_order();
     let own = "wss://own.example/";

@@ -555,6 +555,32 @@ export const rentalScenarios = {
     await orderSmall();
     says('The smallest first payment here is 5,000 sats.');
   },
+  // What was asked in the chat stays the goal of the server that is rented for it.
+  async rentalFromChat({open, expect, says, world, account, endpoint, later, send, report, serve, cards, press, tick}) {
+    account();
+    await open();
+    workspace.startPath('rent', 'A PostgreSQL database with a daily backup.');
+    await serve();
+    cards()[0].click();
+    await press('Continue');
+    tick();
+    await press('Approve and pay');
+    const target = {...endpoint, pin: 'SHA256:' + 'A'.repeat(43)};
+    world.status = {...world.status, phase: 'first_contact', approval: null, machines: [{machine: 'server-1', vendor_id: 'v1'}]};
+    world.advance = {phase: 'pinned', target};
+    send(report({poc_targets: [target]}));
+    await later();
+    expect('ai-credit', 'a request needs an AI, the standard tools do not');
+  },
+  // While the provider asks for a wait, an approval is not sent.
+  async rentalApprovalWaits({open, check, asks, says, world, account, orderSmall}) {
+    account();
+    await open();
+    world.balance = {phase: 'rate_limited', retry_at_ms: Date.now() + 60000};
+    await orderSmall();
+    says('The provider asks us to wait');
+    check(asks('approve').length === 0, 'nothing is approved during the wait');
+  },
   // An invoice of a balance that cannot be reached is not offered.
   async rentalClosedInvoice({q, open, check, says, world, account, serve, offer, visible}) {
     account({phase: 'funding', approval: {offer: offer('small', 2, 4, 40), region: 'nbg1', machine: 'server-1', relay: 'wss://relay.example/', max_commitment_sats: 11000}});
