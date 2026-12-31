@@ -164,7 +164,7 @@ export function rentalKit({q, check, message, posted, settled, base, send, scree
         message({provisiond: {request, ...reply}});
         await serve();
       },
-      show: async name => { workspace.go('home'); await serve(); workspace.showServer(name); await serve(); },
+      show: async (name, from = 'home') => { if (from) workspace.go(from); await serve(); workspace.showServer(name); await serve(); },
       deletion: async () => {
         for (const fold of document.querySelectorAll('#m16-server details')) fold.open = true;
         await press('Delete server');
@@ -724,6 +724,17 @@ export const rentalScenarios = {
     await press('Try again');
     says('7,000 sats');
     tap('#m4-back');
+    // An invoice that has run out, or never arrived, is asked for anew on a press.
+    for (const [more, text] of [[{expired: true, lightning: {invoice: null, cancelled: false}}, 'Get a new invoice'], [undefined, 'Ask for an invoice again']]) {
+      world.more = ask => (ask.another_deposit ? invoice({id: 'd4', requested_sats: 7000}) : more ? invoice(more) : {unknown: true});
+      await openServer(running());
+      await press('Add time');
+      await press('Approve and pay');
+      await press(text);
+      check(asks('advance_extension').at(-1).another_deposit === true, `“${text}” asks for one`);
+      says('7,000 sats');
+      tap('#m4-back');
+    }
     // Nobody pays into a balance that was opened elsewhere since the page was read.
     world.balance = {phase: 'credential_rejected'};
     await openServer(running());
@@ -819,6 +830,15 @@ export const rentalScenarios = {
     check(approval.machine === 'server-2' && approval.vendor_id === 'v2' && approval.modes.length === 0, 'the approval beside the tick');
   },
   // An answer that comes late goes on with nothing, and is kept for its own server.
+  // Two servers that both gave no answer look alike: the button is the one of the server on the screen.
+  async rentalTwoSilent({check, asks, press, twoServers}) {
+    const {show, reads} = await twoServers();
+    for (const name of ['server-1', 'server-2']) reads[name] = () => ({error: 'timeout'});
+    for (const name of ['server-1', 'server-2', 'server-1']) await show(name, null);
+    const before = asks('machine_status').length;
+    await press('Try again');
+    check(asks('machine_status').length === before + 1 && asks('machine_status').at(-1).machine === 'server-1', 'the press reads this server');
+  },
   async rentalLateAnswers({expect, check, asks, press, world, twoServers}) {
     const {hold, release, click, show, deletion} = await twoServers();
     await show('server-1');

@@ -23,10 +23,10 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
   // What a button or a timer does belongs to the opening it was made in. Once that is left, it does nothing.
   const bound = act => {
     const at = here;
-    return () => {
+    return extra => {
       if (!still(at)) return undefined;
       pause();
-      return act(at);
+      return act(at, extra);
     };
   };
   // One question of such a flow. Once its screen is left it is not sent any more, and an answer that comes
@@ -346,7 +346,7 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
     // A refused payment request stays refused until the person asks for a new one.
     const limited = paid?.limit && approval(paid.limit);
     const next = bound(limited ? at => (reason.rate_limited ? approve(at, limited) : open('time'))
-      : reason || paid?.retry_at_ms && !paid.phase ? at => pay(at, {another_deposit: true}) : at => pay(at));
+      : reason || paid?.retry_at_ms && !paid.phase ? at => pay(at, {another_deposit: true}) : pay);
     const scene = paid && (trouble(paid, next) ?? (kind(paid) === 'paying' ? undefined : trouble({phase: 'no_network'}, next)));
     if (scene && reason?.rate_limited && paid.limit) {
       scene.text.push(`Nothing was added yet. “Try again” approves 30 more days for at most ${sats(paid.limit)} sats.`, ...stillTrue());
@@ -409,7 +409,7 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
     for (const slot of [slots.server, slots.job]) if (slot.hidden) paint(slot, [], () => {});
     if (!slots.server.hidden) {
       // A wait or a paid time that ends changes what the buttons do, with no new word from the provider.
-      paint(slots.server, [got(), here.note, said(), graceEnd(got()) <= Date.now(), waiting(got()?.machine ?? got())], () => {
+      paint(slots.server, [here.machine, got(), here.note, said(), graceEnd(got()) <= Date.now(), waiting(got()?.machine ?? got())], () => {
         if (got()) drawState(slots.server, got());
         else el(slots.server, 'p', 'Asking the provider…', 'step').setAttribute('role', 'status');
       });
@@ -422,7 +422,7 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
       if (left > 0) turn = setTimeout(draw, Math.min(left + 200, 0x7fffffff));
       const text = job === 'delete' ? `Delete ${machine}?` : paid && kind(paid) === 'paying' ? 'Pay for 30 more days' : 'Add 30 days';
       if (title.textContent !== text) title.textContent = text;
-      paint(slots.job, [job, price, paid, here.note, said(), got()?.standing_modes, holds(machine), vendorId(machine), savedHere(machine), left <= 0, paid && kind(paid), waiting(paid)], () => (job === 'delete' ? drawDelete : drawTime)(slots.job));
+      paint(slots.job, [machine, job, price, paid, here.note, said(), got()?.standing_modes, holds(machine), vendorId(machine), savedHere(machine), left <= 0, paid && kind(paid), waiting(paid)], () => (job === 'delete' ? drawDelete : drawTime)(slots.job));
     }
   }
 
