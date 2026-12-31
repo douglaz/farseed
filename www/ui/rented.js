@@ -7,7 +7,7 @@ const WORKING = 'Provider account entry refused: command response pending; retry
 const NOT_SENT = 'Farseed was working on a server, so nothing was sent. You can try again.';
 
 export function createRented({ask, background, readStatus, recoveryField, unkept, drawKeep, el, button: pressed, copyButton, paint, slots, workspace, showInvoice, kind: kindOf, trouble, drawTrouble: drawScene, quiet, said, waiting,
-  settings, vault, sats, bytes, clock}) {
+  settings, vault, relay, sats, bytes, clock}) {
   // What the provider said last about each server, and when it was read.
   const seen = new Map();
   // One opening of one screen of one server. `job`: the screen beside its page, more time or the deletion.
@@ -303,6 +303,14 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   function pill(box, text, tone) {
     el(el(box, 'p'), 'span', text, 'pill').dataset.tone = tone;
   }
+  // Farseed reaches the server only while its relay pass lasts. Said when the pass ends before `time`.
+  function drawPass(box, time = Infinity) {
+    const pass = relay.lasts(here.machine);
+    if (!pass || !pass.over && pass.at >= time) return;
+    el(box, 'p', pass.over ? 'Your relay pass is not active any more. Farseed cannot reach this server until you renew it.'
+      : `Your relay pass lasts until ${clock(pass.at)}. Farseed reaches this server through it.`);
+    if (pass.renew) button(box, 'Renew pass', relay.renew);
+  }
   // The server at the provider: its state, or the one thing that waits for the person.
   function drawState(parent, view) {
     const word = state(view), {machine: server = {}, extension, deletion} = view;
@@ -400,6 +408,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
       facts(box, [['Paid until about', day(server.runway_until)], ['Balance', money(view)],
         ...(Number.isSafeInteger(traffic?.used_bytes) ? [['Sent this month', `${bytes(traffic.used_bytes)}${traffic.limit_bytes ? ` of ${bytes(traffic.limit_bytes)}` : ''}${traffic.observed_at ? `, read ${day(traffic.observed_at)}` : ''}`]] : [])]);
       el(box, 'p', 'The date moves a little with the bitcoin price.', 'hint');
+      drawPass(box);
     }
     if (approved(view) && !late) {
       el(box, 'p', 'You approved more time. It is not added yet.');
@@ -468,6 +477,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     el(box, 'p', covered ? 'Farseed adds the time when you approve.' : 'When the payment arrives, Farseed adds the time by itself.');
     el(box, 'p', 'What is left over stays in your balance. The balance is never paid out.');
     if (graceEnd(got())) el(box, 'p', 'The time counts from the moment the server runs.');
+    drawPass(box, Math.max(until(got()), Date.now()) + MORE_SECONDS * 1000);
     if (rental(machine)) el(box, 'p', 'Another device may have added time already. Then this time is paid in addition.');
     for (const line of stillTrue()) el(box, 'p', line);
     if (unkept()) return drawKeep(parent);
@@ -544,7 +554,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     });
     else if (!shut && !slots.server.hidden) {
       // A wait or a paid time that ends changes what the buttons do, with no new word from the provider.
-      paint(slots.server, [here.machine, got(), here.note, said(), graceEnd(got()) <= Date.now(), waiting(got()?.machine ?? got()), held === here.machine && holds(name)], () => {
+      paint(slots.server, [here.machine, got(), here.note, said(), graceEnd(got()) <= Date.now(), waiting(got()?.machine ?? got()), held === here.machine && holds(name), relay.lasts(name)], () => {
         if (got()) drawState(slots.server, got());
         else el(slots.server, 'p', 'Asking the provider…', 'step').setAttribute('role', 'status');
       });
@@ -557,7 +567,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
       if (left > 0) turn = setTimeout(draw, Math.min(left + 200, 0x7fffffff));
       const text = job === 'delete' ? `Delete ${machine}?` : paid && kind(paid) === 'paying' ? 'Pay for 30 more days' : 'Add 30 days';
       if (title.textContent !== text) title.textContent = text;
-      paint(slots.job, [machine, job, price, paid, here.note, here.renew, said(), got()?.standing_modes, String(openCommands()), holds(machine), vendorId(machine), savedHere(machine), left <= 0, paid && kind(paid), waiting(paid ?? price?.answer), unkept()], () => {
+      paint(slots.job, [machine, job, price, paid, here.note, here.renew, said(), got()?.standing_modes, String(openCommands()), holds(machine), vendorId(machine), savedHere(machine), left <= 0, paid && kind(paid), waiting(paid ?? price?.answer), unkept(), relay.lasts(machine)], () => {
         if (here.renew) drawWait(slots.job);
         else (job === 'delete' ? drawDelete : drawTime)(slots.job);
       });

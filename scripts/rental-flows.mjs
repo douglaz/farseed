@@ -1221,6 +1221,47 @@ export const rentalScenarios = {
     expect('home', 'a deletion does not call the person back');
   },
   // A paid time that is over stands on Home, first in the list, whatever this phone last read on the server itself.
+  // The pass can end before the paid time. Said for a server that is reached with it, and for no other.
+  async rentalPassEnd({q, open, expect, check, says, seen, press, send, report, world, owned, running, openServer, visible, shot}) {
+    const pass = (status, days) => { world.pass = {status, remaining: 3, expires: Math.floor(Date.now() / 1000) + days * 86400}; };
+    const silent = where => check(!/relay pass/i.test(seen()), `${where}: a word about the pass in: ${seen()}`);
+    const renews = () => [...document.querySelectorAll('[data-rental-part] button')].some(node => visible(node) && node.textContent === 'Renew pass');
+    await open(owned());
+    await openServer(running());
+    says('Your relay pass lasts until');
+    check(!renews(), 'no renewal before the page offers one');
+    await press('Add time');
+    silent('a pass that outlasts the added time');
+    // The server is paid for 20 days, and for 50 with the added time.
+    pass('active', 40);
+    await openServer(running());
+    await press('Add time');
+    says('Your relay pass lasts until');
+    check(!renews(), 'no renewal yet');
+    await shot('D2-pass');
+    pass('active', 3);
+    await openServer(running());
+    says('Your relay pass lasts until');
+    await shot('D1-pass');
+    await press('Renew pass');
+    expect('home', 'the renewal');
+    check(visible(q('#tau-pass-renew')) && document.activeElement === q('#tau-pass-renew'), 'the way leads to the button');
+    pass('expired', -1);
+    await openServer(running());
+    says('Your relay pass is not active any more. Farseed cannot reach this server until you renew it.');
+    check(renews(), 'an ended pass is renewed');
+    await press('Add time');
+    says('Your relay pass is not active any more.');
+    // The person's own relay needs no pass, also while another server has one.
+    const {poc_targets: [target]} = owned();
+    send(report(owned({poc_targets: [{...target, relay: 'wss://own.example/'}]})));
+    await openServer(running());
+    says('Paid until about');
+    silent('the server behind one’s own relay');
+    await press('Add time');
+    says('At most 11,000 sats');
+    silent('more time behind one’s own relay');
+  },
   async rentalHomeLabel({check, serve, settled, message, send, posted, iso, running, twoServers}) {
     const {reads, show} = await twoServers();
     // The page asks one server at a time.

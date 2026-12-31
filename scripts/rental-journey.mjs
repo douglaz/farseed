@@ -280,7 +280,11 @@ export async function journey(given) {
       await press(first, '#m4-open-server');
       await need(first, /Latest check · Delivered/);
     });
-    await walk('more time on the first phone', () => addTime(first));
+    await walk('more time on the first phone', async () => {
+      await addTime(first);
+      // The time is now paid for longer than the pass lasts.
+      if (world.sellPasses) await need(first, /Your relay pass lasts until/);
+    });
     const list = await walk('the server list, exported', async () => {
       await first.tap('← Servers');
       await press(first, '#m10-export-open');

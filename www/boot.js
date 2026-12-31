@@ -5934,6 +5934,18 @@ rental = createProvider({
     hold: () => ({held: approvalHeld(), wait: relayWait(), first: passFirst()}),
     check: url => askRelay({url, op: 'status'}),
     record: recordRental,
+    // How long the saved pass lasts, for a server that is reached with it, and whether it can be renewed now.
+    lasts: machine => {
+      const saved = renderedReport?.provider_configuration?.paid_relay, at = savedPass.expires * 1000;
+      const over = ['expired', 'revoked'].includes(savedPass.reason) || at <= Date.now();
+      if (savedPass.url !== saved || !affectedPaidServers(saved).includes(machine) || !over && !(at > 0)) return undefined;
+      return {at, over, renew: !$('pass-alert').hidden && !$('pass-renew').hidden};
+    },
+    renew: () => {
+      workspace.go('home');
+      $('pass-renew').scrollIntoView({block: 'center'});
+      $('pass-renew').focus({preventScroll: true});
+    },
     drop: () => { for (const id of [...relayAsked.keys()]) receivePass(id, {status: 'unavailable'}); },
   },
   showInvoice: (parent, invoice, expires, sats) => invoiceControls(parent, invoice, expires,
@@ -6023,8 +6035,10 @@ const start = ({quiet = false} = {}) => {
   });
   worker.onmessage = ({ data }) => {
     if (data.relay_pass) {
-      if (worker === current && data.relay_pass.generation === current.generation)
+      if (worker === current && data.relay_pass.generation === current.generation) {
         receivePass(data.relay_pass.id, data.relay_pass.value);
+        rental.draw();
+      }
       return;
     }
     if (data.provisiond) {
