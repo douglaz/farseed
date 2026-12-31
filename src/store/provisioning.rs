@@ -1653,10 +1653,11 @@ impl<S: Storage> Store<S> {
             return Err("Complete the saved purchase before approving another machine.".into());
         }
         if existing.is_none()
-            && self
+            && (self
                 .dispatch
                 .approved_entries
                 .contains_key(&approval.machine)
+                || self.provisiond_holds_name(&approval.machine))
         {
             return Err("Choose a new machine name; earlier machine records are kept.".into());
         }

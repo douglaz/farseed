@@ -424,6 +424,16 @@ impl<S: Storage> Store<S> {
         Ok(())
     }
 
+    /// Whether any order of this vault still names `machine`, also one that was given up as lost
+    /// and may turn up.
+    pub(in crate::store) fn provisiond_holds_name(&self, machine: &str) -> bool {
+        self.provisiond_purchases
+            .values()
+            .chain(self.provisiond_owned.values())
+            .flat_map(|p| std::iter::once(&p.plan).chain(p.earlier.iter().map(|old| &old.plan)))
+            .any(|plan| plan.approval.machine == machine)
+    }
+
     fn provisiond_name_used(&self, machine: &str) -> bool {
         self.provisiond_purchases
             .values()

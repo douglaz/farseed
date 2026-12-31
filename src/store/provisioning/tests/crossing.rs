@@ -90,3 +90,32 @@ fn an_unfinished_purchase_leaves_the_prepaid_provider_open() {
     hand_over(&mut store, &mut api);
     both_saved(&store);
 }
+
+#[test]
+fn a_lost_prepaid_order_keeps_its_server_name() {
+    let (mut store, mut api, mut other) =
+        (ready(), Fixture::new(false), prepaid::Script::default());
+    lose_order(&mut store, &mut other);
+    let order = other
+        .requests
+        .iter()
+        .rev()
+        .find_map(|r| r.2.clone())
+        .unwrap();
+    prepaid::lose_for_good(&mut store, &mut other, &order);
+    prepaid::approve(&mut store, &mut other, "machine-second");
+    block_on(store.procurement_select(
+        &mut api,
+        Choice {
+            offer_id: 1.into(),
+            image_id: 3.into(),
+            resources: None,
+        },
+    ))
+    .unwrap();
+    let mut wanted = approval();
+    wanted.machine = OTHER.into();
+    let refused = block_on(store.procurement_approve(&mut api, wanted)).unwrap_err();
+    assert!(refused.contains("Choose a new machine name"));
+    block_on(store.procurement_approve(&mut api, approval())).unwrap();
+}
