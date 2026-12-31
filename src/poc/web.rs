@@ -1943,10 +1943,11 @@ pub async fn check_page_aggregate(text: String, holdings: u64) -> Option<bool> {
 /// The stamp of what the vault holds now, for a page whose stamp is older: a step may save a secret
 /// and send no report. Only the ordinal crosses, and the page asks for its check again with it.
 #[wasm_bindgen::prelude::wasm_bindgen]
-pub async fn page_holdings() -> Option<u64> {
+pub async fn page_holdings() -> Option<f64> {
     let local = local();
     let mut writer = local.lock().await;
-    writer.store()?.holdings_stamp()
+    // A plain number, as in the report: a `u64` would need one more import from the page.
+    writer.store()?.holdings_stamp().map(|stamp| stamp as f64)
 }
 
 /// Read one delivery entry or one page of its commands without restoring authority.

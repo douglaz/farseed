@@ -1374,10 +1374,10 @@ console.log('Paid renting controls passed');
 // a secret moves the stamp: the answer then names the new one, or the page would stay hidden. It never
 // brings a report, which would cover the result of that step.
 const aggregate = worker.slice(worker.indexOf('  if (data.page_aggregate) {'), worker.indexOf('  if (data.delivery_details) {'));
-const stamped = async (holdings, text, {now = 2n, retired = false} = {}) => {
+const stamped = async (holdings, text, {now = 2, retired = false} = {}) => {
   const events = [];
   const context = vm.createContext({events, retirementRequested: retired, exactMembers: () => true, page_holdings: async () => now ?? undefined,
-    check_page_aggregate: async (text, holdings) => (holdings === now ? text === 'clean' : undefined),
+    check_page_aggregate: async (text, holdings) => (Number(holdings) === now ? text === 'clean' : undefined),
     postMessage: ({page_aggregate: {clean, holdings}}) => events.push([clean, holdings]), open: () => assert.fail('no report'), reportStore: () => assert.fail('no report')});
   await vm.runInContext(`(async data => {${aggregate}})`, context)({page_aggregate: {request: 'r'.repeat(36), text, holdings}});
   return events;

@@ -642,7 +642,7 @@ onmessage = async ({ data: envelope }) => {
       // would stay hidden; a whole report here would cover the result of that step.
       if (clean === undefined) holdings = await page_holdings();
     } catch { clean = false; }
-    if (!retirementRequested) postMessage({page_aggregate: {request: request.request, clean, ...(holdings !== undefined && {holdings: Number(holdings)})}});
+    if (!retirementRequested) postMessage({page_aggregate: {request: request.request, clean, ...(holdings !== undefined && {holdings})}});
     return;
   }
   if (data.delivery_details) {
