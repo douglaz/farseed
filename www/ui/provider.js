@@ -990,7 +990,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
 
   // The page of a server that is paid from the balance.
   const rented = createRented({ask, background, readStatus, el, button, copyButton, paint, slots, workspace, showInvoice, kind, trouble, drawTrouble,
-    quiet: () => Math.max(0, quiet - Date.now()), said: () => note,
+    quiet: () => Math.max(0, quiet - Date.now()), said: () => note, waiting: got => Boolean(got) && retryAt(got) > Date.now(),
     settings: () => settings, vault: () => ({ready, report, status}), sats, bytes, clock});
 
   const payTitle = 'Pay for your server';

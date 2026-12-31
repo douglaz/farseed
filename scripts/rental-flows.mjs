@@ -884,6 +884,31 @@ export const rentalScenarios = {
     says('At most 11,000 sats.');
     check(asks('advance_extension').length === 0 && asks('approve_extension').length === 0, 'no payment without an approval');
   },
+  // A wait and a paid time end by the clock alone.
+  async rentalClock({q, open, check, says, press, later, world, running, owned, openServer, iso, invoice}) {
+    const last = slot => [...document.querySelectorAll(`${slot} button`)].at(-1);
+    world.machine = {phase: 'rate_limited', machine: {phase: 'rate_limited', retry_at_ms: Date.now() + 10000}};
+    await open(owned());
+    await openServer(world.machine);
+    check(last('#m16-server').textContent === 'Try again' && last('#m16-server').disabled, 'the server’s page waits');
+    await later();
+    check(!last('#m16-server').disabled, 'and stops waiting');
+    await openServer(running());
+    await press('Add time');
+    world.more = {phase: 'extension_refused', approval: {max_commitment_sats: 11000}, retry_at_ms: Date.now() + 10000, answer: {refused: {reason: {ceiling_exceeded: {retry_after_ms: 10000}}, observed_at_ms: Date.now()}}};
+    await press('Approve and pay');
+    check(last('#m16-job').textContent === 'Try again' && last('#m16-job').disabled, 'not before its time');
+    await later();
+    says('You can try again now.');
+    check(!last('#m16-job').disabled, 'after its time');
+    world.more = invoice({id: 'd2', requested_sats: 7000});
+    q('#m4-back').click();
+    await openServer(running({}, {state: 'stopped', grace: {ends_at: iso(Date.now() + 10000)}, committed_sats: 0}));
+    await press('Add time and switch it on');
+    says('At most 11,000 sats.');
+    await later();
+    says('It is too late to add time');
+  },
 
   // Deleting: one approval, a lost answer, a request that never arrived, and a server that never proved itself.
   async rentalDelete({q, open, tap, expect, check, asks, says, press, later, world, running, owned, openServer, serve, report, send, endpoint, visible, shot}) {

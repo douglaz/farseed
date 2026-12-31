@@ -3,7 +3,7 @@
 const MORE_SECONDS = 30 * 86400;
 const RENTED_PACE = {moving: 5000, open: 15000, paying: 15000};
 
-export function createRented({ask, background, readStatus, el, button: pressed, copyButton, paint, slots, workspace, showInvoice, kind: kindOf, trouble, drawTrouble, quiet, said,
+export function createRented({ask, background, readStatus, el, button: pressed, copyButton, paint, slots, workspace, showInvoice, kind: kindOf, trouble, drawTrouble, quiet, said, waiting,
   settings, vault, sats, bytes, clock}) {
   // What the provider said last about each server, and when it was read.
   const seen = new Map();
@@ -13,6 +13,7 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
   // The server whose open command held more time back.
   let held;
   let timer;
+  let turn;
 
   function enter(machine, job, more) {
     pause();
@@ -73,6 +74,7 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
     grace: ['Paid time is over', 'warn'], extension_reviving: ['Switching on', 'rec'], extension_revival_failed: ['Switched off', 'warn'], stopped: ['Switched off', 'warn']})[state(seen.get(name))];
 
   function pause() {
+    clearTimeout(turn);
     clearTimeout(timer);
     timer = undefined;
   }
@@ -397,17 +399,21 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
     slots.job.hidden = !mine || view !== 'rented-server' || !here.job;
     for (const slot of [slots.server, slots.job]) if (slot.hidden) paint(slot, [], () => {});
     if (!slots.server.hidden) {
-      paint(slots.server, [got(), here.note, said(), graceEnd(got()) <= Date.now()], () => {
+      // A wait or a paid time that ends changes what the buttons do, with no new word from the provider.
+      paint(slots.server, [got(), here.note, said(), graceEnd(got()) <= Date.now(), waiting(got()?.machine ?? got())], () => {
         if (got()) drawState(slots.server, got());
         else el(slots.server, 'p', 'Asking the provider…', 'step').setAttribute('role', 'status');
       });
       if (!got() && vault().status.phase && timer === undefined) soon(read);
     }
     const title = document.getElementById('rented-server-title'), {machine, job, price, paid} = here;
+    clearTimeout(turn);
     if (!slots.job.hidden) {
+      const left = graceEnd(got()) - Date.now();
+      if (left > 0) turn = setTimeout(draw, Math.min(left + 200, 0x7fffffff));
       const text = job === 'delete' ? `Delete ${machine}?` : paid && kind(paid) === 'paying' ? 'Pay for 30 more days' : 'Add 30 days';
       if (title.textContent !== text) title.textContent = text;
-      paint(slots.job, [job, price, paid, here.note, said(), got()?.standing_modes, holds(machine), vendorId(machine), savedHere(machine)], () => (job === 'delete' ? drawDelete : drawTime)(slots.job));
+      paint(slots.job, [job, price, paid, here.note, said(), got()?.standing_modes, holds(machine), vendorId(machine), savedHere(machine), left <= 0, paid && kind(paid), waiting(paid)], () => (job === 'delete' ? drawDelete : drawTime)(slots.job));
     }
   }
 
