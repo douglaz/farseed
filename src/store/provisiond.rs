@@ -9,7 +9,7 @@ pub(crate) use journey::DeleteApproval;
 pub(crate) use journey::Journey;
 pub(super) use journey::Purchase;
 #[cfg(target_arch = "wasm32")]
-pub(crate) use journey::{Approval, CertificateIntroduction};
+pub(crate) use journey::{Approval, CertificateIntroduction, RelayStep};
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) use journey::extension::ExtendApproval;

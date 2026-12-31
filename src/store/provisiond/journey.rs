@@ -151,6 +151,15 @@ struct PreviousOrder {
     approved_at: u64,
 }
 
+/// What the paid relay has just confirmed: a free place on the active pass, or this server's
+/// address on it.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RelayStep {
+    Checked,
+    Registered,
+}
+
 #[allow(async_fn_in_trait)]
 pub(crate) trait Introduction<S: Storage> {
     async fn boot_data(
@@ -1343,13 +1352,21 @@ impl<S: Storage> Store<S> {
         self.hold_to(&machine, self.pins.clone());
     }
 
-    /// Whether a server is ordered, or may be, that is not saved yet. It is reached only through
-    /// the relay its approval named.
-    pub(in crate::store) fn provisiond_server_pending(&self) -> bool {
-        self.provisiond_purchases
+    /// Whether a server is ordered, or may be, that is not saved yet and that a pass at `relay`
+    /// could not reach. A renewal at the present relay is always open, and so is a move to the
+    /// relay that such a server needs.
+    pub(in crate::store) fn provisiond_needs_other_relay(&self, relay: &str) -> bool {
+        if self
+            .active_paid_pass()
+            .is_some_and(|pass| pass.relay_locator.url == relay)
+        {
+            return false;
+        }
+        let mut needed = self
+            .provisiond_purchases
             .values()
             .chain(self.provisiond_owned.values())
-            .any(|p| {
+            .filter(|p| {
                 p.gone.is_none()
                     && p.failed.is_none()
                     && !p.disposed
@@ -1362,6 +1379,9 @@ impl<S: Storage> Store<S> {
                             .get(&p.plan.create_key)
                             .is_some_and(order_unresolved))
             })
+            .map(|p| p.plan.approval.relay.as_str())
+            .peekable();
+        needed.peek().is_some() && needed.all(|needed| needed != relay)
     }
 
     /// The address the active paid pass must carry for this server. It is needed before the first
@@ -1421,7 +1441,7 @@ impl<S: Storage> Store<S> {
         self.provisiond_advance_named(
             api,
             intro,
-            (origin, None),
+            (origin, None, Some(RelayStep::Checked)),
             retry_sold_out,
             another_deposit,
             now_ms,
@@ -1433,7 +1453,29 @@ impl<S: Storage> Store<S> {
         &mut self,
         api: &mut impl Transport,
         intro: &mut impl Introduction<S>,
-        (origin, machine): (&str, Option<&str>),
+        named: (&str, Option<&str>, Option<RelayStep>),
+        retry_sold_out: bool,
+        another_deposit: bool,
+        now_ms: u64,
+    ) -> Result<Value, String> {
+        let mut view = self
+            .advance_purchase(api, intro, named, retry_sold_out, another_deposit, now_ms)
+            .await?;
+        // The first contact has a time limit, so it waits until the relay lets it through.
+        if view["phase"] == "first_contact"
+            && view["endpoint"]["profile"] == "paid-v2"
+            && named.2 != Some(RelayStep::Registered)
+        {
+            view["phase"] = json!("relay_registration");
+        }
+        Ok(view)
+    }
+
+    async fn advance_purchase(
+        &mut self,
+        api: &mut impl Transport,
+        intro: &mut impl Introduction<S>,
+        (origin, machine, relay): (&str, Option<&str>, Option<RelayStep>),
         retry_sold_out: bool,
         another_deposit: bool,
         now_ms: u64,
@@ -1448,6 +1490,12 @@ impl<S: Storage> Store<S> {
             return Ok(gone_view(machine, *at));
         }
         if let Some(endpoint) = p.endpoint {
+            // A change of relay or address since then is in the saved record alone.
+            if self.poc_target_matches_identity(&p.plan.approval.machine, &p.plan.identity) {
+                return Ok(
+                    json!({"phase":"pinned","target":self.poc_target(&p.plan.approval.machine)}),
+                );
+            }
             return Ok(json!({"phase":"first_contact","endpoint":endpoint}));
         }
         if let Some(operation) = p.failed {
@@ -1491,6 +1539,17 @@ impl<S: Storage> Store<S> {
                 .is_none_or(|pass| pass.relay_locator.url != a.relay)
         {
             return Ok(json!({"phase":"relay_changed"}));
+        }
+        // Nor while the pass is on its way to another relay.
+        if plan.profile == "paid-v2"
+            && self
+                .pending_paid_pass()
+                .is_some_and(|pending| pending.pass.relay_locator.url != a.relay)
+        {
+            return Ok(json!({"phase":"relay_replacement_open"}));
+        }
+        if plan.profile == "paid-v2" && relay != Some(RelayStep::Checked) {
+            return Ok(json!({"phase":"relay_check"}));
         }
         if !self.provisiond_attempts.contains_key(key)
             && let Some(view) = self

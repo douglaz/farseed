@@ -164,6 +164,7 @@ fn holds(recorded: &[TargetRecord], address: &str) -> bool {
 const UNSTAGED: &str = "No matching pending relay pass renewal.";
 const UNPAID: &str = "Server does not use the active paid relay pass.";
 const INCOMPLETE: &str = "Incomplete relay pass record.";
+const ORDERED: &str = "Finish or close the open server purchase before switching relay pass.";
 const MOVED: &str = "The server's destination changed. Register it again.";
 pub(crate) const UNAPPROVED: &str =
     "Approve every affected server for the replacement relay pass first.";
@@ -575,6 +576,9 @@ impl<S: Storage> Store<S> {
                 return Err("Relay pass renewal could not be staged.".into());
             }
             blockers()?;
+            if self.provisiond_needs_other_relay(&pass.relay_locator.url) {
+                return Err(ORDERED.into());
+            }
             if self
                 .paid_v2_machines()
                 .iter()
@@ -639,13 +643,8 @@ impl<S: Storage> Store<S> {
                         .procurement
                         .as_ref()
                         .is_some_and(|p| p.target.is_none())
-                        || active.relay_locator.url != pending.pass.relay_locator.url
-                            && self.provisiond_server_pending()
                     {
-                        return Err(
-                            "Finish or close the open server purchase before switching relay pass."
-                                .into(),
-                        );
+                        return Err(ORDERED.into());
                     }
                     blockers()?;
                     if pending.lapsed {

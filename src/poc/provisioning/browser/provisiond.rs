@@ -3,7 +3,7 @@ use super::*;
 use crate::poc::provisioning::provisiond::{Transport, WireReply, quote};
 use crate::store::provisiond::{
     Approval, CertificateIntroduction, DeleteApproval, ENROLMENT_UNKNOWN, Enrollment,
-    ExtendApproval, INVITATION_REFUSED, RECOVERY_REJECTED, Read,
+    ExtendApproval, INVITATION_REFUSED, RECOVERY_REJECTED, Read, RelayStep,
 };
 
 thread_local! {
@@ -118,6 +118,7 @@ enum Action {
         retry_sold_out: bool,
         #[serde(default)]
         another_deposit: bool,
+        relay: Option<RelayStep>,
     },
 }
 
@@ -518,12 +519,13 @@ pub async fn provisiond_request(origin: String, request: String) -> Result<Strin
             machine,
             retry_sold_out,
             another_deposit,
+            relay,
         } => {
             store
                 .provisiond_advance_named(
                     &mut api,
                     &mut CertificateIntroduction,
-                    (&origin, machine.as_deref()),
+                    (&origin, machine.as_deref(), relay),
                     retry_sold_out,
                     another_deposit,
                     js_sys::Date::now() as u64,

@@ -1672,8 +1672,23 @@ pub(in crate::store) fn order_to_endpoint(
         "provider_account":"lab","region":"reg","committed_sats":0}),
     );
     let view = advance_machine(store, api);
-    assert_eq!(view["phase"], "first_contact");
+    assert!(view["endpoint"].is_object());
     view["endpoint"].clone()
+}
+
+/// Reads twice, far enough apart, that the provider has no trace of the order, and gives it up.
+pub(in crate::store) fn lose_for_good(
+    store: &mut Store<MemoryStorage>,
+    api: &mut Script,
+    order: &str,
+) {
+    for now in [1_100, 200_000] {
+        api.reply(200, json!({"operations":[],"next_cursor":null}));
+        api.reply(200, json!({"machines":[],"next_cursor":null}));
+        block_on(store.provisiond_advance(api, &mut IntroductionStub, ORIGIN, false, false, now))
+            .unwrap();
+    }
+    block_on(store.provisiond_dispose_order(ORIGIN, order)).unwrap();
 }
 
 fn unfinished_delete() -> DeleteApproval {
@@ -1856,7 +1871,7 @@ fn provisiond_review_retained_endpoint_is_still_admitted() {
     let result = block_on(store.provisiond_advance_named(
         &mut api,
         &mut IntroductionStub,
-        (ORIGIN, Some("machine-a")),
+        (ORIGIN, Some("machine-a"), None),
         false,
         false,
         4000,
@@ -2407,59 +2422,106 @@ fn provisiond_deleted_server_is_not_saved() {
     }
 }
 
-#[test]
-fn provisiond_paid_relay_learns_the_address_before_the_first_contact() {
-    use crate::store::paid_pass::tests::commit;
-    let (old, new) = ("wss://old-relay.example/", "wss://new-relay.example/");
-    let terms = crate::allocation::PaidTerms {
+const RELAYS: [&str; 2] = ["wss://old-relay.example/", "wss://new-relay.example/"];
+
+fn relay_terms() -> crate::allocation::PaidTerms {
+    crate::allocation::PaidTerms {
         operator: "Example relay".into(),
         price_sat: 100,
         length_secs: 86400,
         max_destinations: 4,
-    };
-    let now = 1_800_000_000;
-    let renew = |store: &mut Store<MemoryStorage>| {
-        commit(store, |s| {
-            s.activate_paid_pass_renewal(new, now + 3600, now)
-        })
-    };
-    let mut store = ready();
-    account(&mut store);
-    block_on(store.reserve_paid_pass(old, &terms)).unwrap();
-    let mut api = Script::default();
-    api.reply(200, json!({"offers":[offer()]}));
-    balance(&mut api, 0);
-    let plan = Approval {
-        relay: old.into(),
-        ..approval("machine-a", 800)
-    };
-    block_on(store.provisiond_approve(&mut api, ORIGIN, plan)).unwrap();
-    assert!(store.paid_handover_target("machine-a").is_err());
-    commit(&mut store, |s| {
+    }
+}
+
+fn stage_relay(store: &mut Store<MemoryStorage>, relay: &str) -> Result<(), String> {
+    crate::store::paid_pass::tests::commit(store, |s| {
+        let servers = s.paid_v2_machines();
         s.stage_paid_pass_renewal(
-            new,
-            &terms,
+            relay,
+            &relay_terms(),
             crate::store::paid_pass::Route::Publisher,
-            Default::default(),
+            servers,
         )
     })
-    .unwrap();
+}
 
-    // An approval that was never sent holds no pass, and is not sent through one that is gone.
+fn switch_relay(store: &mut Store<MemoryStorage>, relay: &str) -> Result<(), String> {
+    let now = 1_800_000_000;
+    crate::store::paid_pass::tests::commit(store, |s| {
+        s.activate_paid_pass_renewal(relay, now + 3600, now)
+    })
+}
+
+fn approve_on(store: &mut Store<MemoryStorage>, api: &mut Script, machine: &str, relay: &str) {
+    api.reply(200, json!({"offers":[offer()]}));
+    balance(api, 0);
+    let plan = Approval {
+        relay: relay.into(),
+        ..approval(machine, 800)
+    };
+    block_on(store.provisiond_approve(api, ORIGIN, plan)).unwrap();
+}
+
+fn paid_order() -> (Store<MemoryStorage>, Script) {
+    let (mut store, mut api) = (ready(), Script::default());
+    account(&mut store);
+    block_on(store.reserve_paid_pass(RELAYS[0], &relay_terms())).unwrap();
+    approve_on(&mut store, &mut api, "machine-a", RELAYS[0]);
+    (store, api)
+}
+
+fn advance_with(
+    store: &mut Store<MemoryStorage>,
+    api: &mut Script,
+    relay: Option<super::journey::RelayStep>,
+) -> Value {
+    block_on(store.provisiond_advance_named(
+        api,
+        &mut super::journey::CertificateIntroduction,
+        (ORIGIN, None, relay),
+        false,
+        false,
+        1000,
+    ))
+    .unwrap()
+}
+
+#[test]
+fn provisiond_paid_relay_comes_before_the_order_and_the_first_contact() {
+    use super::journey::RelayStep::{Checked, Registered};
+    let [old, new] = RELAYS;
+    let (mut store, mut api) = paid_order();
+    assert!(store.paid_handover_target("machine-a").is_err());
+
+    // Without a fresh word from the relay, or while the pass moves, nothing is paid or ordered.
     let mut moved = reopen(&store);
-    renew(&mut moved).unwrap();
     let before = api.requests.len();
     assert_eq!(
-        advance_machine(&mut moved, &mut api)["phase"],
+        advance_with(&mut moved, &mut api, None)["phase"],
+        "relay_check"
+    );
+    stage_relay(&mut moved, new).unwrap();
+    assert_eq!(
+        advance_with(&mut moved, &mut api, Some(Checked))["phase"],
+        "relay_replacement_open"
+    );
+    switch_relay(&mut moved, new).unwrap();
+    assert_eq!(
+        advance_with(&mut moved, &mut api, Some(Checked))["phase"],
         "relay_changed"
     );
     assert_eq!(api.requests.len(), before);
 
     let endpoint = order_to_endpoint(&mut store, &mut api);
-    assert!(
-        renew(&mut store).is_err(),
-        "the ordered server needs its relay"
-    );
+    for (relay, phase) in [
+        (None, "relay_registration"),
+        (Some(Checked), "relay_registration"),
+        (Some(Registered), "first_contact"),
+    ] {
+        assert_eq!(advance_with(&mut store, &mut api, relay)["phase"], phase);
+    }
+    assert!(stage_relay(&mut store, new).is_err(), "before any invoice");
+    stage_relay(&mut reopen(&store), old).unwrap();
     for store in [&store, &reopen(&store)] {
         let target = store.paid_handover_target("machine-a").unwrap();
         assert_eq!(
@@ -2467,21 +2529,52 @@ fn provisiond_paid_relay_learns_the_address_before_the_first_contact() {
             ("192.0.2.8", old)
         );
     }
+
     accept_certificate(&mut store, &endpoint);
     block_on(store.host_certificate_removed("machine-a", 0)).unwrap();
-    commit(&mut store, |s| {
-        s.approve_pending_pass_hosts(new, ["machine-a".to_string()].into())
-    })
-    .unwrap();
-    commit(&mut store, |s| {
+    stage_relay(&mut store, new).unwrap();
+    crate::store::paid_pass::tests::commit(&mut store, |s| {
         s.record_pending_pass_host(new, "machine-a", "192.0.2.8")
     })
     .unwrap();
-    renew(&mut store).unwrap();
-    for store in [&store, &reopen(&store)] {
-        assert_eq!(store.poc_target("machine-a").unwrap().relay, new);
+    switch_relay(&mut store, new).unwrap();
+    let mut loaded = reopen(&store);
+    for store in [&mut store, &mut loaded] {
         assert_eq!(store.paid_handover_target("machine-a").unwrap().relay, new);
+        let view = advance_with(store, &mut api, None);
+        assert_eq!(view["phase"], "pinned");
+        assert_eq!(view["target"], json!(store.poc_target("machine-a")));
     }
+}
+
+#[test]
+fn provisiond_late_order_can_go_back_to_its_relay() {
+    let [old, new] = RELAYS;
+    let (mut store, mut api) = paid_order();
+    balance(&mut api, 800);
+    api.reply(200, json!({"offers":[offer()]}));
+    api.replies.push_back(None);
+    assert_eq!(advance_machine(&mut store, &mut api)["unknown"], true);
+    let order = api.requests.last().unwrap().2.clone().unwrap();
+    assert!(stage_relay(&mut store, new).is_err());
+    lose_for_good(&mut store, &mut api, &order);
+    stage_relay(&mut store, new).unwrap();
+    switch_relay(&mut store, new).unwrap();
+    approve_on(&mut store, &mut api, "machine-b", new);
+    balance(&mut api, 800);
+    api.reply(200, json!({"offers":[offer()]}));
+    api.reply(
+        200,
+        json!({"operations":[operation(&order, "running")],"next_cursor":null}),
+    );
+    api.reply(200, operation(&order, "running"));
+    assert_eq!(advance_machine(&mut store, &mut api)["phase"], "operation");
+
+    let mut store = reopen(&store);
+    assert!(stage_relay(&mut store, "wss://third-relay.example/").is_err());
+    stage_relay(&mut reopen(&store), new).unwrap();
+    stage_relay(&mut store, old).unwrap();
+    switch_relay(&mut store, old).unwrap();
 }
 
 #[test]
