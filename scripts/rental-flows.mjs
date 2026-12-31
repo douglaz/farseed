@@ -750,6 +750,21 @@ export const rentalScenarios = {
     await openServer(unread('unknown'));
     says('Another balance may have paid for it, or the server is gone.');
   },
+  // The old balance opens after the person has left Home: they stay where they are.
+  async rentalLateBalance({q, open, check, expect, asks, press, serve, posted, message, world}) {
+    await open({restored: true});
+    q('#m4-vault-options').open = true;
+    q('#m16-old-code').value = 'pvd_r_' + 'e'.repeat(64);
+    world.answers = {restore: () => undefined};
+    await press('Open balance');
+    workspace.go('ai-chat');
+    world.status = {...world.status, phase: 'enrolled', account: true};
+    const {request} = posted().map(item => item.request?.provisiond).filter(item => item?.ask.action === 'restore').at(-1);
+    message({provisiond: {request, restored: true}});
+    await serve();
+    expect('ai-gate', 'the balance opens');
+    check(asks('read').length === 1, 'and is read for Home');
+  },
   // An invoice of a balance that cannot be reached is not offered.
   async rentalClosedInvoice({q, open, check, says, world, account, serve, offer, visible}) {
     account({phase: 'funding', approval: {offer: offer('small', 2, 4, 40), region: 'nbg1', machine: 'server-1', relay: 'wss://relay.example/', max_commitment_sats: 11000}});

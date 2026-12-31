@@ -540,7 +540,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   const rentedView = () => ['machine-detail', 'rented-server'].includes(workspace.view());
   const reopening = ['recovery_unanswered', 'recovery_replaced'];
   async function openBalance(field, problem) {
-    const recovery = field.value.trim(), beside = rentedView();
+    const recovery = field.value.trim(), beside = rentedView(), from = workspace.view();
     if (!recovery) { note = {[problem]: 'Enter the recovery code of your balance.'}; return; }
     const got = await ask('restore', {recovery});
     if (got.dropped) return;
@@ -552,8 +552,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         : got.phase === 'recovery_replaced' ? 'Enter the same code once more. It then opens your balance.'
         : 'The provider did not answer. Try again.'};
       if (reopening.includes(got.phase)) {
-        if (workspace.view() === 'rent-server') missing = got;
-        else if (!beside && workspace.view() !== 'home') answer = got;
+        if (from === 'rent-server') missing = got;
+        else if (!beside && from !== 'home') answer = got;
       }
       return;
     }
@@ -563,11 +563,13 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     answer = missing = undefined;
     listed = false;
     if (!await readStatus()) return;
-    if (beside || rentedView()) await rented.reopened();
-    else if (workspace.view() === 'home') {
+    // An answer for a screen that was left moves nothing.
+    if (beside || from !== 'home' && rentedView()) await rented.reopened();
+    else if ([from, workspace.view()].includes('home')) {
       asksOld = false;
       balance = await ask('read', {request: {read: 'balance'}});
-    } else if (isOpen()) { show(); again(0); } else await choose();
+    } else if (workspace.view() !== from) again(0);
+    else if (isOpen()) { show(); again(0); } else await choose();
   }
   const details = () => [`Provider: ${settings.name}`, `Server: ${name() ?? 'unavailable'}`,
     `Server at the provider: ${status.machines?.find(server => server.machine === name())?.vendor_id ?? answer?.operation?.machine_id ?? 'unavailable'}`,
