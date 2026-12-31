@@ -743,6 +743,12 @@ export const rentalScenarios = {
     world.more = {phase: 'extension_accepted'};
     await press('Approve and pay');
     check(approvals() === 2, 'one approval from the whole screen');
+    await openServer(running());
+    world.answers = {extension_price: () => ({error: 'refused'})};
+    await press('Add time');
+    says('Farseed could not ask for the price. Nothing was approved.');
+    await openServer(unread('unknown'));
+    says('Another balance may have paid for it, or the server is gone.');
   },
   // An invoice of a balance that cannot be reached is not offered.
   async rentalClosedInvoice({q, open, check, says, world, account, serve, offer, visible}) {

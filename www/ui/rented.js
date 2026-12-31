@@ -139,7 +139,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     if (answer.dropped) return;
     const waits = answer.phase === 'extension_waiting_for_command';
     if (waits) held = at.machine;
-    if (answer.error || waits) return back(answer);
+    if (answer.error || waits) return back(answer, () => 'Farseed could not ask for the price. Nothing was approved.');
     // The question allows no cost, so no provider may accept it. What it did is read again.
     if (answer.phase === 'extension_price_accepted') await read(at);
     at.price = Number.isSafeInteger(answer.price_sats) ? {total: answer.price_sats + settings().headroom, balance: balance.available_sats,
@@ -278,7 +278,8 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
         return;
       case 'silent': {
         if (view.phase === 'unknown') {
-          scene('The provider does not show this server now', `It may be gone. If this stays, write to the provider: ${settings().contact}.`);
+          scene('The provider does not show this server now', `${rental(here.machine)
+            ? 'The balance that is open here does not show this server. Another balance may have paid for it, or the server is gone.' : 'It may be gone.'} If this stays, write to the provider: ${settings().contact}.`);
           button(box, 'Look again', read);
           copyButton(box, 'Copy details for the provider', details);
           return;
