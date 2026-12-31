@@ -599,7 +599,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   // The smallest payment that opens the balance, while nothing was paid into it.
   const firstPayment = () => Number.isSafeInteger(balance?.activation_minimum_sats) ? balance.activation_minimum_sats : undefined;
   const money = () => Number.isSafeInteger(balance?.available_sats) ? balance.available_sats : undefined;
-  const kept = () => money() ? `Your ${sats(money())} sats are in your balance.` : money() === 0 ? 'Your balance has no free sats now.' : 'What you paid is in your balance.';
+  const kept = (known = money()) => known ? `Your ${sats(known)} sats are in your balance.` : known === 0 ? 'Your balance has no free sats now.' : 'What you paid is in your balance.';
 
   function invitation(parent, prefix) {
     const label = el(parent, 'label', prefix === 'm16-fold' ? 'Invitation code for another provider ' : 'Invitation code ');
@@ -707,9 +707,12 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
           if (done.error) return go();
           if (await readStatus()) await reapprove(approval ?? undefined);
         }], ['Keep checking', () => go()]]};
-      case 'failed_named': return {title: 'The order failed, but there may be a server', text: [
-        `The provider names a server for this order: ${got.operation.machine_id}. It may be billing. ${kept()} Write to the provider before you order again: ${settings.contact}.`],
+      case 'failed_named': {
+        const known = got.balance?.available_sats ?? money();
+        return {title: 'The order failed, but there may be a server', text: [
+          `The provider names a server for this order: ${got.operation.machine_id}. It may be billing. ${known === undefined ? 'What you paid went into your balance. If the server runs, it uses that up.' : kept(known)} Write to the provider before you order again: ${settings.contact}.`],
         more: [other], copy: true};
+      }
       case 'rejected': return {title: 'The provider refused this request', text: [`Nothing was bought. ${kept()} The same request will be refused again. If other servers do not work either, write to the provider: ${settings.contact}.`],
         main: other, copy: true};
       case 'failed': return {title: 'The provider could not create the server', text: [`Nothing was bought. ${kept()}`], main: ['Choose a server', choose]};

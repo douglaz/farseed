@@ -807,18 +807,20 @@ export const rentalScenarios = {
     await shot('F1-home');
     tap(row);
     await serve();
-    for (const text of [words, 'The provider names a server for this order: v9. It may be billing.', 'Copy details for the provider', 'Running']) says(text);
+    for (const text of [words, 'The provider names a server for this order: v9. It may be billing. Your 4,000 sats are in your balance.', 'Copy details for the provider', 'Running']) says(text);
     check(!/Add time|Setup pending|Installed AI tools/.test(seen()), 'no time is sold for it, and no work is offered');
     check(asks('advance').length === orders, 'the order is not asked about again');
     await shot('F1-server');
     // A later server is saved: the failed order neither takes its place nor goes away.
     const {poc_targets: [target]} = owned(), saved = {poc_targets: [{...target, machine: 'server-2'}]};
     world.status = {...world.status, machines: [{machine: 'server-2', vendor_id: 'v2'}, lost]};
+    world.machine = {phase: 'no_network'};
     await reopen(saved);
     expect('home', 'the later order is finished');
     check(asks('advance').length === orders && q(row).innerText.includes('Order failed'), 'it is still in the list');
     tap(row);
     await serve();
+    says('It may be billing. What you paid went into your balance. If the server runs, it uses that up.');
     await press('Remove from list');
     expect('home', 'it is put aside');
     await reopen(saved);

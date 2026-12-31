@@ -317,7 +317,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   }
   // It stays until the provider deleted the server or the person takes it off the list.
   function drawFailedOrder(parent, {vendor_id}) {
-    const scene = trouble({phase: 'failed', operation: {machine_id: vendor_id}}, bound(read));
+    const scene = trouble({phase: 'failed', operation: {machine_id: vendor_id}, balance: got()?.balance}, bound(read));
     drawTrouble(parent, {...scene, more: [...scene.more, ['Remove from list', bound(({machine}) => workspace.removeFromList(machine))]]}, false);
   }
   // The server at the provider: its state, or the one thing that waits for the person.
