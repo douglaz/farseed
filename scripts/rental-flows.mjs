@@ -606,9 +606,10 @@ export const rentalScenarios = {
     check(block.parentElement === home && !block.open && !q('#m13-relay-entry').textContent.includes('192.0.2.10'), 'the connect screen has its block back');
     workspace.showRental('server-1');
     check(await shown(true, {refused: 'relay', reason: 'pass'}), 'the entry again');
-    tap('#tau-lock');
+    // The browser brings the page back from its cache, which locks the vault on every screen.
+    window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}));
     await settled();
-    check(posted().filter(item => item?.retire_runtime).length === 1 && block.parentElement === home, 'Lock locks beside the entry, and the block is back');
+    check(posted().filter(item => item?.retire_runtime).length === 1 && block.parentElement === home, 'the vault locks beside the entry, and the block is back');
   },
   // The balance still names the payment of the order. The first payment request for more time follows the approval by itself, once.
   async rentalMoreTime({open, check, asks, says, seen, press, world, owned, running, openServer, invoice, later}) {
@@ -1189,7 +1190,7 @@ export const rentalScenarios = {
     workspace.go('home');
     await serve();
     const rows = [...document.querySelectorAll('#m2-home-machines [data-machine-name]')], over = rows.find(row => row.dataset.machineName === 'server-2');
-    check(over.querySelector('.pill').textContent === 'Paid time is over' && !over.querySelector('.meter'), `the health hides the rental: ${over.innerText}`);
+    check(over.querySelector('.pill').textContent === 'Paid time is over' && !over.querySelector('.health-meter'), `the health hides the rental: ${over.innerText}`);
     check(rows[0] === over, `the most urgent is not first: ${rows[0].innerText}`);
     // While the vault checks its saved work it names no servers. That does not make a saved one an open order.
     for (const lifecycle_state of ['suspended', 'reconciling', 'ended']) {
