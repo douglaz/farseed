@@ -800,7 +800,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     document.body.dataset.rental = otherOpen() ? 'only' : picked ? 'chosen' : shown.length ? 'beside' : '';
     const bar = shown.length > 0 && Boolean(picked || !others);
     const text = typeof note === 'string' ? note : '';
-    paint(slots.shop, [scene, minimum, note, chosen, bar, settled, listed, empty, others, canList(), shown.map(card => [card.key, card.total, card.offer.size])], () => {
+    paint(slots.shop, [scene, minimum, note, chosen, bar, settled, listed, empty, others, canList(), money(), shown.map(card => [card.key, card.total, card.offer.size])], () => {
       if (text) el(slots.shop, 'p', text).setAttribute('role', 'status');
       if (!settled) {
         const box = el(slots.shop, 'section', '', 'step');
@@ -820,6 +820,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         return;
       }
       if (!canList()) return;
+      if (money()) el(slots.shop, 'p', `Your balance at ${settings.name} has ${sats(money())} sats.`);
       if (!listed) el(slots.shop, 'p', `Loading the servers of ${settings.name}…`, 'hint').setAttribute('role', 'status');
       else if (!shown.length) {
         const box = el(slots.shop, 'section', '', 'step');
@@ -1048,9 +1049,9 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
 
   const payTitle = 'Pay for your server';
   // The server lists show these words too. An answer of the provider comes without a new report of the vault.
-  let labels = '[]';
+  let labels = '[null]';
   function drawLabels() {
-    const now = JSON.stringify([...(status.machines ?? []).map(server => server.machine), ...status.gone ?? []].map(name => [name, rented.label(name)]));
+    const now = JSON.stringify([status.without_server, ...(status.machines ?? []).map(server => server.machine), ...status.gone ?? []].map(name => [name, rented.label(name)]));
     if (!ready || labels === now) return;
     labels = now;
     workspace.render();
@@ -1081,7 +1082,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
           listed = true;
           return draw();
         }
-        press(load);
+        press(async () => { await load(); await readBalance(); });
       }
     } else {
       document.body.dataset.rental = screen;
@@ -1195,6 +1196,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     receive,
     holdChanged,
     label: name => rented.label(name),
+    // The name of an order that ended with nothing bought.
+    withoutServer: name => status.without_server === name,
     // Whether the renting screens show this provider's order now, the server of an open one, and whether
     // renting leads back to it: not after a choice to look for another server.
     active: () => mine,

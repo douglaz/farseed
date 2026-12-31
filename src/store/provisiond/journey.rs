@@ -539,6 +539,9 @@ impl<S: Storage> Store<S> {
             view
         });
         json!({"phase":phase,"approval":approval,"machines":self.owned_machines(account),
+            // The provider ended this order and names no machine: nothing was bought.
+            "without_server":(p.failed.is_some() && p.vendor_machine.is_none() && p.late_machine.is_none())
+                .then_some(&p.plan.approval.machine),
             "open_lost_order":open.then(|| json!({"key":key,"observed_at_ms":p.absent_at_ms.filter(|_| p.verified_absence)}))})
     }
 

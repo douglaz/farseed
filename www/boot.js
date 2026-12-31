@@ -5918,7 +5918,7 @@ const workspace = createWorkspace({
   endSession: identity => worker.postMessage({task: {action: 'end-session', session: identity}}),
   goOn: (task, session) => goOnFixed(task, session, worker),
   rental: {open: () => rental?.open(), waits: () => rental?.waits(), active: () => rental?.active(), use: value => rental?.use(value),
-    label: name => rental?.label(name)},
+    label: name => rental?.label(name), withoutServer: name => rental?.withoutServer(name)},
   post: message => worker?.postMessage(message),
   // Where a key that the credit pays works: the deployment's AI service, or the one entered for the credit.
   aiDefaults: () => [deploymentFields, !taskDetailsStore?.poc_configuration?.key_set && {chat_endpoint: $('poc-endpoint').value, model: $('poc-model').value}]

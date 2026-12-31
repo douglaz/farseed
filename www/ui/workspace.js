@@ -2521,7 +2521,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
 
   function renderServers() {
     const names = new Set([
-      ...(report.setup ?? []).map(row => row.entry?.machine),
+      ...(report.setup ?? []).map(row => row.entry?.machine).filter(name => !rental?.withoutServer(name)),
       ...targets().map(row => row.machine),
       ...(purchaseOpen() ? [purchase().machine ?? ''] : []),
       rental?.open(),

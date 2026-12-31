@@ -831,6 +831,32 @@ export const rentalScenarios = {
     await reopen(saved);
     check(q(row).innerText.includes('Deleted'), 'the server is gone');
   },
+  // An order that ended with nothing bought leaves no server in the list, and its payment stays visible. A lost order keeps its row.
+  async rentalFailedNoServer({q, open, expect, check, says, account, orderSmall, comeBack, relock, send, report, serve, tap, seen, world, shot}) {
+    account();
+    await open();
+    await orderSmall();
+    const reopen = async () => { relock(); send(report()); await serve(); }, row = '[data-machine-name="server-1"]';
+    await comeBack({phase: 'unknown', unknown: true}, {phase: 'unknown'});
+    workspace.go('home');
+    await reopen();
+    workspace.go('home');
+    await serve();
+    check(q(row), 'a lost order keeps its row');
+    world.balance = {available_sats: 11000};
+    await comeBack(() => {
+      world.status = {...world.status, phase: 'failed', approval: null, without_server: 'server-1'};
+      return {phase: 'failed', operation: {id: 'o1', failure: 'sold_out'}};
+    }, {phase: 'operation'});
+    await reopen();
+    expect('home', 'nothing is under way');
+    check(!q(row), `nothing was bought: ${seen().replace(/\s+/g, ' ')}`);
+    await shot('F2-home');
+    tap('#m2-new');
+    await serve();
+    says('Your balance at Example Cloud has 11,000 sats.');
+    await shot('F2-sizes');
+  },
   // ARC-30: the smallest first payment, on the review and beside the invoice.
   async rentalSmallestPayment({open, says, orderSmall, world, account, cards, press, tap, serve}) {
     account();

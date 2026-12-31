@@ -507,7 +507,10 @@ fn provisiond_sold_out_retries_a_refusal_and_reapproves_an_accepted_failure() {
         advance(&mut store, &mut api, true)["operation"]["failure"],
         "sold_out"
     );
+    let status = reopen(&store).provisiond_status(ORIGIN);
+    assert_eq!(status["without_server"], "machine-a");
     approve(&mut store, &mut api, "machine-b");
+    assert!(store.provisiond_status(ORIGIN)["without_server"].is_null());
     balance(&mut api, 800);
     api.reply(200, json!({"offers":[offer()]}));
     api.replies.push_back(None);
@@ -537,7 +540,11 @@ fn provisiond_failed_order_that_names_a_machine_stays_until_the_machine_is_gone(
     assert_eq!(advance(&mut store, &mut api)["phase"], "failed");
     let kept = json!([{"machine":"machine-a","vendor_id":MACHINE,"failed_order":OP}]);
     let mut store = reopen(&store);
-    assert_eq!(store.provisiond_status(ORIGIN)["machines"], kept);
+    let status = store.provisiond_status(ORIGIN);
+    assert_eq!(
+        (&status["machines"], &status["without_server"]),
+        (&kept, &Value::Null)
+    );
     // The next order leaves it as it is.
     approve(&mut store, &mut api, "machine-b");
     let mut store = reopen(&store);
