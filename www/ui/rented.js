@@ -127,12 +127,14 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   // What the time costs now, from the provider itself: one question for each press, and never one by itself.
   async function askPrice(at) {
     at.price = undefined;
-    if (!got(at) || rental(at.machine)) await read(at);
+    const restored = rental(at.machine), view = !got(at) || restored ? await read(at) : got(at);
     if (quiet()) { at.price = {answer: {phase: 'rate_limited', retry_at_ms: Date.now() + quiet()}}; return; }
     const balance = await step(at, 'read', {request: {read: 'balance'}});
     if (balance.dropped) return;
     // Nobody pays into a balance that is closed or opened elsewhere.
     if (['closed', 'credential_rejected', 'rate_limited'].includes(balance.phase)) { at.price = {answer: balance}; return; }
+    // After a restore the approval names the paid time: without a read that answered there is none.
+    if (restored && !view?.machine_read_at_ms) return view?.phase === 'unknown' ? back() : void (at.price = {answer: {phase: 'no_network'}});
     const answer = await step(at, 'extension_price', {machine: at.machine, additional_seconds: MORE_SECONDS});
     if (answer.dropped) return;
     const waits = answer.phase === 'extension_waiting_for_command';
@@ -140,7 +142,8 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     if (answer.error || waits) return back(answer);
     // The question allows no cost, so no provider may accept it. What it did is read again.
     if (answer.phase === 'extension_price_accepted') await read(at);
-    at.price = Number.isSafeInteger(answer.price_sats) ? {total: answer.price_sats + settings().headroom, balance: balance.available_sats} : {answer};
+    at.price = Number.isSafeInteger(answer.price_sats) ? {total: answer.price_sats + settings().headroom, balance: balance.available_sats,
+      ...(restored && {until: view.machine.runway_until, read: view.machine_read_at_ms})} : {answer};
   }
   // `approval`: as it stood on the screen when it was pressed.
   async function approve(at, approval) {
@@ -346,21 +349,23 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     if (reason && ['silent', 'rejected'].includes(kind(paid))) {
       return drawTrouble(parent, {title: 'The provider does not add time to this server now', text: ['Nothing was charged. If this stays, write to the provider.'], main: ['Look at the server', bound(() => back())]}, true);
     }
-    // A refusal ends its approval. After one that only asks to wait, one press approves the same again.
+    // A refusal ends its approval. After one that only asks to wait, one press approves the same again. For a
+    // server that a restore brought back, the press shows its ID, its paid time and the warning anew.
     // A refused payment request stays refused until the person asks for a new one.
     const limited = paid?.limit && approval(paid.limit);
-    const next = bound(limited ? at => (reason.rate_limited ? approve(at, limited) : open('time'))
+    const next = bound(limited ? at => (reason.rate_limited && !rental(machine) ? approve(at, limited) : open('time'))
       : reason || paid?.retry_at_ms && !paid.phase ? at => pay(at, {another_deposit: true}) : pay);
     const scene = paid && (trouble(paid, next) ?? (kind(paid) === 'paying' ? undefined : trouble({phase: 'no_network'}, next)));
     if (scene && reason?.rate_limited && paid.limit) {
-      scene.text.push(`Nothing was added yet. “Try again” approves 30 more days for at most ${sats(paid.limit)} sats.`, ...stillTrue());
+      scene.text.push(...(rental(machine) ? ['Nothing was added yet. “Try again” shows the price again before you approve.']
+        : [`Nothing was added yet. “Try again” approves 30 more days for at most ${sats(paid.limit)} sats.`, ...stillTrue()]));
     }
     if (scene) return drawTrouble(parent, scene, true);
     if (paid || !price) { el(parent, 'p', 'Asking the provider…', 'step').setAttribute('role', 'status'); return; }
     if (!price.total) return drawPriceless(parent, price);
     const box = el(parent, 'section', '', 'step'), covered = price.balance >= price.total, asked = approval(price.total);
     facts(box, [['Price', `At most ${sats(price.total)} sats. ${!Number.isSafeInteger(price.balance) ? 'Your balance is not known now.' : `Your balance has ${sats(price.balance)} sats${covered ? ', so there is nothing to pay now' : '. You pay only what is missing'}.`}`],
-      ...(rental(machine) ? [['Paid until about', `${day(got().machine?.runway_until)}, read ${clock(got().machine_read_at_ms)}`], [`The server’s ID at ${settings().name}`, asked.vendor_id]] : [])]);
+      ...(rental(machine) ? [['Paid until about', `${day(price.until)}, read ${clock(price.read)}`], [`The server’s ID at ${settings().name}`, asked.vendor_id]] : [])]);
     el(box, 'p', covered ? 'Farseed adds the time when you approve.' : 'When the payment arrives, Farseed adds the time by itself.');
     el(box, 'p', 'What is left over stays in your balance. The balance is never paid out.');
     if (graceEnd(got())) el(box, 'p', 'The time counts from the moment the server runs.');

@@ -706,6 +706,44 @@ export const rentalScenarios = {
     says('The provider confirmed the added time.');
     check(asks('delete').length === 0, 'and nothing is deleted');
   },
+  // More time after a restore: every approval stands beside what a read of this moment said about the server.
+  async rentalRestoredTime({open, check, asks, says, seen, press, hide, send, report, serve, world, account, running, openServer}) {
+    const more = {restored: true, poc_targets: [{machine: 'server-1', host: '192.0.2.10', port: 22, user: 'root', pin: 'SHA256:' + 'A'.repeat(43), restored: true,
+      rental: {provider: 'provisiond', origin: 'https://balance.example', vendor_id: 'v1'}}]};
+    const unread = phase => running({phase, machine: {phase}, machine_read_at_ms: null});
+    const whole = () => { for (const text of ['Paid until about', 'The server’s ID at Example Cloud', 'Another device may have added time already.']) says(text); };
+    const approvals = () => asks('approve_extension').length;
+    account();
+    await open(more);
+    await openServer(running());
+    world.machine = unread('no_network');
+    await press('Add time');
+    says('The provider does not answer');
+    check(!/Approve/.test(document.querySelector('#m16-job').innerText), 'no approval without a read');
+    world.machine = running();
+    await press('Try again');
+    whole();
+    // A later read without an answer changes nothing of what is approved.
+    world.machine = unread('no_network');
+    hide(true);
+    hide(false);
+    send(report(more));
+    await serve();
+    whole();
+    check(!/Invalid Date|not known/.test(seen()), 'the paid time of the read that belongs to this price');
+    // After a wait the whole screen comes again before anything is approved.
+    world.machine = running();
+    world.more = {phase: 'extension_refused', approval: {max_commitment_sats: 11000}, retry_at_ms: Date.now() - 1, answer: {refused: {reason: {rate_limited: {retry_after_ms: 1}}, observed_at_ms: Date.now() - 1}}};
+    await press('Approve and pay');
+    says('The provider asks us to wait');
+    check(!/approves/.test(seen()), 'the press is not called an approval');
+    await press('Try again');
+    check(approvals() === 1, 'the press approves nothing');
+    whole();
+    world.more = {phase: 'extension_accepted'};
+    await press('Approve and pay');
+    check(approvals() === 2, 'one approval from the whole screen');
+  },
   // An invoice of a balance that cannot be reached is not offered.
   async rentalClosedInvoice({q, open, check, says, world, account, serve, offer, visible}) {
     account({phase: 'funding', approval: {offer: offer('small', 2, 4, 40), region: 'nbg1', machine: 'server-1', relay: 'wss://relay.example/', max_commitment_sats: 11000}});
