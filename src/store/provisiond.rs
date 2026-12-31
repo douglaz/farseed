@@ -1635,6 +1635,29 @@ fn observed_now(now_ms: u64) -> u64 {
     now_ms
 }
 
+/// What a credential that is no longer valid, or a wait that the provider asks for, answers to any question.
+fn turned_away(reply: &provisiond::WireReply, now_ms: u64) -> Option<Value> {
+    if reply.status == 401 {
+        return Some(json!({"phase":"credential_rejected"}));
+    }
+    if reply.status != 429 {
+        return None;
+    }
+    let delay = reply
+        .retry_after
+        .as_deref()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .and_then(|seconds| seconds.checked_mul(1000))
+        .filter(|ms| provisiond::number(&json!(ms)).is_some())
+        .or_else(|| {
+            provisiond::number(
+                &provisiond::read_reply(&reply.body)?["error"]["details"]["retry_after_ms"],
+            )
+        });
+    Some(json!({"phase":"rate_limited","retry_after_ms":delay,
+                "retry_at_ms":delay.map(|delay| reply.received_at_ms.max(now_ms).saturating_add(delay))}))
+}
+
 async fn read_account(
     transport: &mut impl provisiond::Transport,
     account: &BalanceAccount,
@@ -1653,24 +1676,8 @@ async fn read_account(
     else {
         return Ok(json!({"phase":"no_network"}));
     };
-    if reply.status == 401 {
-        return Ok(json!({"phase":"credential_rejected"}));
-    }
-    let now_ms = reply.received_at_ms.max(now_ms);
-    if reply.status == 429 {
-        let delay = reply
-            .retry_after
-            .as_deref()
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .and_then(|seconds| seconds.checked_mul(1000))
-            .filter(|ms| provisiond::number(&json!(ms)).is_some())
-            .or_else(|| {
-                provisiond::number(
-                    &provisiond::read_reply(&reply.body)?["error"]["details"]["retry_after_ms"],
-                )
-            });
-        return Ok(json!({"phase":"rate_limited","retry_after_ms":delay,
-                "retry_at_ms":delay.map(|delay| now_ms.saturating_add(delay))}));
+    if let Some(view) = turned_away(&reply, now_ms) {
+        return Ok(view);
     }
     let body = provisiond::read_reply(&reply.body).ok_or(REFUSED)?;
     match reply.status {

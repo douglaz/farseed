@@ -243,6 +243,35 @@ impl Extension {
     }
 }
 
+fn extend_path(vendor_id: &str) -> String {
+    format!("/v1/machines/{vendor_id}/actions/extend-runway")
+}
+
+/// The answer to a maximum of zero. The price can stand beside other refusals, or behind them.
+fn price_view(reply: &WireReply, now_ms: u64) -> Value {
+    if (200..300).contains(&reply.status) {
+        return json!({"phase":"extension_price_accepted"});
+    }
+    if let Some(view) = turned_away(reply, now_ms) {
+        return view;
+    }
+    let body = provisiond::read_reply(&reply.body).unwrap_or_default();
+    let price = body["error"]["details"]["refusals"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|refusal| &refusal["details"])
+        .filter(|details| details["field"] == "/max_commitment_sats")
+        .find_map(|details| provisiond::number(&details["required_sats"]).filter(|sats| *sats > 0));
+    if let Some(price) = price {
+        return json!({"phase":"extension_price","price_sats":price});
+    }
+    match provisiond::read_refusal(Mutation::Extend, reply.status, None, &reply.body) {
+        Some(reason) => json!({"refused":{"reason":reason,"observed_at_ms":reply.received_at_ms}}),
+        None => json!({"phase":"no_network"}),
+    }
+}
+
 fn definitive_refusal(reason: Refusal) -> bool {
     // The extension contract lists these as refusals that leave the transaction unapplied.
     matches!(
@@ -593,6 +622,62 @@ impl<S: Storage> Store<S> {
         Ok(self.provisiond_extensions[&key].view(observed.as_ref()))
     }
 
+    /// What more time costs now (`SEC-4`): the refusal of a maximum of zero names it. The question
+    /// records nothing, so a lost answer leaves nothing open.
+    pub(crate) async fn provisiond_extension_price(
+        &mut self,
+        api: &mut impl Transport,
+        origin: &str,
+        machine: &str,
+        additional_seconds: u64,
+        now_ms: u64,
+    ) -> Result<Value, String> {
+        self.procurement_ready()?;
+        let target = self.extension_target(origin, machine)?;
+        if let Some(wait) = self.extension_command_wait(machine) {
+            return Ok(wait);
+        }
+        self.extension_account(&target)?;
+        if !self.extension_can_start(&target)
+            || self.target_open(&target)
+            || provisiond::number(&json!(additional_seconds)).is_none_or(|seconds| seconds == 0)
+        {
+            return Err(REFUSED.into());
+        }
+        let retry_at = self.latest_extension(&target).and_then(Extension::retry_at);
+        if let Some(at) = retry_at.filter(|at| observed_now(now_ms) < *at) {
+            return Ok(json!({"phase":"rate_limited","retry_at_ms":at}));
+        }
+        let id = target.vendor_id.clone();
+        let view = self
+            .provisiond_read_at(api, origin, Read::Machine { id }, now_ms)
+            .await?;
+        if matches!(
+            view["phase"].as_str(),
+            Some("no_network" | "rate_limited" | "credential_rejected")
+        ) {
+            return Ok(view);
+        }
+        if !target.same_machine(&view) || !ExtensionRead::from_machine(&view, 0).can_extend() {
+            return Err(REFUSED.into());
+        }
+        let account = self.extension_account(&target)?;
+        let body = json!({"additional_seconds":additional_seconds,"max_commitment_sats":0});
+        let reply = api
+            .exchange(
+                origin,
+                &extend_path(&target.vendor_id),
+                Some(&body.to_string()),
+                Some(account.spending_token.text()),
+                Some(&provisioning::new_order_id()?),
+            )
+            .await;
+        Ok(reply.map_or_else(
+            || json!({"phase":"no_network"}),
+            |reply| price_view(&reply, now_ms),
+        ))
+    }
+
     pub(crate) async fn provisiond_extension_status(
         &mut self,
         api: &mut impl Transport,
@@ -692,10 +777,7 @@ impl<S: Storage> Store<S> {
         if let Some(funding) = funding {
             return Ok(funding);
         }
-        let path = format!(
-            "/v1/machines/{}/actions/extend-runway",
-            extension.approval.vendor_id
-        );
+        let path = extend_path(&extension.approval.vendor_id);
         let body = json!({"additional_seconds":extension.approval.additional_seconds,
             "max_commitment_sats":extension.approval.max_commitment_sats})
         .to_string();

@@ -84,6 +84,10 @@ enum Action {
         machine: String,
         key: String,
     },
+    ExtensionPrice {
+        machine: String,
+        additional_seconds: u64,
+    },
     ApproveExtension {
         approval: ExtendApproval,
     },
@@ -436,6 +440,20 @@ async fn answer(origin: String, request: String) -> Result<String, String> {
         Action::DisposeDelete { machine, key } => {
             store
                 .provisiond_dispose_delete(&origin, &machine, &key)
+                .await?
+        }
+        Action::ExtensionPrice {
+            machine,
+            additional_seconds,
+        } => {
+            store
+                .provisiond_extension_price(
+                    &mut api,
+                    &origin,
+                    &machine,
+                    additional_seconds,
+                    js_sys::Date::now() as u64,
+                )
                 .await?
         }
         Action::ApproveExtension { approval } => {

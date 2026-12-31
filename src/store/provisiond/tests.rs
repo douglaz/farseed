@@ -2453,6 +2453,105 @@ fn provisiond_server_list_keeps_the_machine_id_through_restores() {
     }
 }
 
+fn price_refusal() -> Value {
+    let refusal = |kind: &str, details: Value| json!({"kind":kind,"message":"","retryable":false,"details":details});
+    let mut first = refusal("halted", json!({"gate":"solvency_check_stale"}));
+    first["details"]["refusals"] = json!([
+        refusal("halted", json!({"gate":"solvency_check_stale"})),
+        refusal(
+            "invalid_request",
+            json!({"field":"/max_commitment_sats","max_commitment_sats":0,"required_sats":77})
+        ),
+        refusal(
+            "insufficient_balance",
+            json!({"available_sats":1,"required_sats":77})
+        ),
+    ]);
+    json!({"error":first})
+}
+
+fn ask_price(store: &mut Store<MemoryStorage>, api: &mut Script) -> Result<Value, String> {
+    block_on(store.provisiond_extension_price(api, ORIGIN, "machine-a", 120, 1000))
+}
+
+/// `CNF-120` (i).
+#[test]
+fn provisiond_extension_price_leaves_no_trace() {
+    let (mut store, mut api, _) = review_pending_handover();
+    let saved = store.storage.files();
+    let runway = || runway_view("2027-01-01T00:00:00Z");
+    let unavailable = json!({"error":{"kind":"halted","message":"","retryable":true,
+        "details":{"gate":"rate_unavailable","refusals":[]}}});
+    let before = api.requests.len();
+    for (reply, wanted) in [
+        (
+            Some((503, price_refusal())),
+            json!({"phase":"extension_price","price_sats":77}),
+        ),
+        (
+            Some((503, unavailable)),
+            json!({"refused":{"reason":{"halted":"rate_unavailable"},"observed_at_ms":0}}),
+        ),
+        (
+            Some((200, runway())),
+            json!({"phase":"extension_price_accepted"}),
+        ),
+        (None, json!({"phase":"no_network"})),
+    ] {
+        api.reply(200, runway());
+        match reply {
+            Some((status, value)) => api.reply(status, value),
+            None => api.replies.push_back(None),
+        }
+        assert_eq!(ask_price(&mut store, &mut api).unwrap(), wanted);
+        assert!(store.storage.files() == saved);
+    }
+    let asked: Vec<_> = api.requests[before..]
+        .iter()
+        .filter(|r| r.1.is_some())
+        .cloned()
+        .collect();
+    assert_eq!(asked.len(), 4);
+    for (path, body, _) in &asked {
+        assert!(path.ends_with(&format!("/{MACHINE}/actions/extend-runway")));
+        let body: Value = serde_json::from_str(body.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            body,
+            json!({"additional_seconds":120,"max_commitment_sats":0})
+        );
+    }
+    let mut other = runway();
+    other["region"] = json!("elsewhere");
+    api.reply(200, other);
+    assert!(ask_price(&mut store, &mut api).is_err());
+    // The lost question holds nothing back, and the approved request has a key of its own.
+    let key = approve_extension(&mut store, &mut api);
+    let keys: std::collections::BTreeSet<_> = asked.iter().map(|r| r.2.clone().unwrap()).collect();
+    assert!(keys.len() == 4 && !keys.contains(&key));
+    assert_eq!(
+        send_extension(&mut store, &mut api, None)["phase"],
+        "extension_open"
+    );
+    let before = api.requests.len();
+    assert!(ask_price(&mut store, &mut api).is_err());
+    assert_eq!(api.requests.len(), before);
+}
+
+#[test]
+fn provisiond_extension_price_waits_for_the_creation() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    approve(&mut store, &mut api, "machine-a");
+    balance(&mut api, 800);
+    api.reply(200, json!({"offers":[offer()]}));
+    api.replies.push_back(None);
+    advance_machine(&mut store, &mut api);
+    let before = api.requests.len();
+    assert!(ask_price(&mut store, &mut api).is_err());
+    assert_eq!(api.requests.len(), before);
+}
+
 /// `CNF-120` (h).
 #[test]
 fn provisiond_restored_machine_is_extended_only_under_its_own_opened_balance() {
@@ -2491,8 +2590,10 @@ fn provisiond_restored_machine_is_extended_only_under_its_own_opened_balance() {
     // The balance is not open, or one was enrolled here instead.
     let mut closed = from_list(&store);
     assert!(approve(&mut closed, &mut api).is_err());
+    assert!(ask_price(&mut closed, &mut api).is_err());
     account(&mut closed);
     assert!(approve(&mut closed, &mut api).is_err());
+    assert!(ask_price(&mut closed, &mut api).is_err());
     assert!(api.requests.is_empty());
 
     let mut store = from_list(&store);
@@ -2511,7 +2612,14 @@ fn provisiond_restored_machine_is_extended_only_under_its_own_opened_balance() {
     for reply in &no_target {
         answer(&mut api, reply);
         assert!(approve(&mut store, &mut api).is_err());
+        answer(&mut api, reply);
+        let price = ask_price(&mut store, &mut api).unwrap_or_default();
+        assert_ne!(price["phase"], "extension_price");
     }
+    assert_eq!(sent(&api), 0);
+    api.reply(200, runway.clone());
+    api.reply(400, price_refusal());
+    assert_eq!(ask_price(&mut store, &mut api).unwrap()["price_sats"], 77);
     let mut wrong = extension_approval();
     wrong.vendor_id = OP.into();
     api.reply(200, runway.clone());
@@ -2535,7 +2643,7 @@ fn provisiond_restored_machine_is_extended_only_under_its_own_opened_balance() {
         );
     }
     api.replies.clear();
-    assert_eq!(sent(&api), 0);
+    assert_eq!(sent(&api), 1);
     let accepted = send_extension(&mut store, &mut api, Some((200, runway.clone())));
     assert_eq!(accepted["phase"], "extension_accepted");
     let (path, body, _) = api.requests.last().unwrap();
@@ -2549,7 +2657,7 @@ fn provisiond_restored_machine_is_extended_only_under_its_own_opened_balance() {
     api.reply(200, runway.clone());
     advance(&mut store, &mut api).unwrap();
     assert!(delete(&mut store, &mut api).is_err());
-    assert_eq!(sent(&api), 1);
+    assert_eq!(sent(&api), 2);
 }
 
 #[test]
