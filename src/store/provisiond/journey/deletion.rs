@@ -1,4 +1,5 @@
 //! The operator's typed destroy approval, polling, and immutable contact fence.
+use super::extension::ExtensionTarget;
 use super::*;
 use crate::dispatch::{
     CallState, ContactMapping, Continuation, Disposition, DispositionReport, Facts, Operation,
@@ -493,7 +494,11 @@ impl<S: Storage> Store<S> {
         entry: &str,
         now_ms: u64,
     ) -> Result<Value, String> {
-        let purchase = self.purchase_for_entry(origin, entry)?.clone();
+        let Ok(purchase) = self.purchase_for_entry(origin, entry).cloned() else {
+            return self
+                .restored_machine_status(api, origin, entry, now_ms)
+                .await;
+        };
         let account = self.spending_account(origin)?;
         if purchase.plan.approval.machine != entry || purchase.plan.account != account.scope {
             return Err(REFUSED.into());
@@ -557,7 +562,63 @@ impl<S: Storage> Store<S> {
             Some("cancellation_scheduled") => "deletion_accepted",
             Some(state @ ("running" | "stopped" | "creating" | "failed")) => state,
             _ => machine["phase"].as_str().unwrap_or("unknown"),
-        };
+        }
+        .to_owned();
+        let target = ExtensionTarget::of(&purchase);
+        let mut view = self
+            .machine_status_view(
+                entry,
+                target.as_ref(),
+                (machine, machine_read_at),
+                balance,
+                now_ms,
+            )
+            .await?;
+        view["phase"] = json!(phase);
+        view["deletion"] = deletion;
+        view["offer"] = purchase.plan.approval.offer;
+        Ok(view)
+    }
+
+    /// A machine that a restore brought back, read by the id its list named. It has no order here,
+    /// so nothing about it is recorded and nothing deletes it (`SEC-4`).
+    async fn restored_machine_status(
+        &mut self,
+        api: &mut impl Transport,
+        origin: &str,
+        entry: &str,
+        now_ms: u64,
+    ) -> Result<Value, String> {
+        let target = self.extension_target(origin, entry)?;
+        let id = target.vendor_id().to_owned();
+        let machine = self
+            .provisiond_read_at(api, origin, Read::Machine { id }, now_ms)
+            .await?;
+        let at = observed_now(now_ms);
+        let balance = self
+            .provisiond_read_at(api, origin, Read::Balance, now_ms)
+            .await?;
+        let phase = match machine["state"].as_str() {
+            Some("deleted" | "cancellation_scheduled") => "gone",
+            Some(state @ ("running" | "stopped" | "creating" | "failed")) => state,
+            _ => machine["phase"].as_str().unwrap_or("unknown"),
+        }
+        .to_owned();
+        let mut view = self
+            .machine_status_view(entry, Some(&target), (machine, Some(at)), balance, now_ms)
+            .await?;
+        view["phase"] = json!(phase);
+        Ok(view)
+    }
+
+    async fn machine_status_view(
+        &mut self,
+        entry: &str,
+        target: Option<&ExtensionTarget>,
+        (machine, machine_read_at): (Value, Option<u64>),
+        balance: Value,
+        now_ms: u64,
+    ) -> Result<Value, String> {
         let reads = [&machine, &balance];
         let modes: Vec<_> = self
             .standing_modes(entry)
@@ -567,13 +628,13 @@ impl<S: Storage> Store<S> {
         let suspended = reads.iter().any(|read| read["refused"] == "suspended");
         let halted = reads.iter().find_map(|read| read["refused"].get("halted"));
         let extension = self
-            .machine_extension_view(&purchase, &machine, machine_read_at)
+            .machine_extension_view(entry, target, &machine, machine_read_at)
             .await?;
         Ok(
-            json!({"phase":phase,"machine":machine,"machine_read_at_ms":machine_read_at,
-            "balance":balance,"balance_read_at_ms":observed_now(now_ms),"deletion":deletion,
+            json!({"phase":null,"machine":machine,"machine_read_at_ms":machine_read_at,
+            "balance":balance,"balance_read_at_ms":observed_now(now_ms),"deletion":null,
             "account_suspended":suspended.then_some(true),"provider_halted":halted,
-            "extension":extension,"offer":purchase.plan.approval.offer,"standing_modes":modes}),
+            "extension":extension,"offer":null,"standing_modes":modes}),
         )
     }
 }

@@ -463,6 +463,12 @@ impl BalanceAccount {
     fn key(&self) -> BalanceKey {
         (self.origin.clone(), self.scope.clone())
     }
+
+    /// Only the enrolment's own answer names the tenant, so a balance without one was opened with
+    /// its recovery credential.
+    fn opened_by_recovery(&self) -> bool {
+        self.tenant.is_none()
+    }
 }
 
 /// The caller shows the recovery value once, then commits the spending credential on confirmation.

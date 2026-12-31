@@ -2453,6 +2453,105 @@ fn provisiond_server_list_keeps_the_machine_id_through_restores() {
     }
 }
 
+/// `CNF-120` (h).
+#[test]
+fn provisiond_restored_machine_is_extended_only_under_its_own_opened_balance() {
+    let (store, _) = saved_server();
+    let mut api = Script::default();
+    let runway = runway_view("2027-01-01T00:00:00Z");
+    let changed = |name: &str, value: Value| {
+        let mut row = runway.clone();
+        row[name] = value;
+        row
+    };
+    let no_target = [
+        Some((404, json!({}))),
+        Some((200, changed("id", json!(OP)))),
+        Some((200, changed("state", json!("deleted")))),
+        None,
+    ];
+    let answer = |api: &mut Script, reply: &Option<(u16, Value)>| match reply {
+        Some((status, value)) => api.reply(*status, value.clone()),
+        None => api.replies.push_back(None),
+    };
+    let approve = |store: &mut Store<MemoryStorage>, api: &mut Script| {
+        block_on(store.provisiond_approve_extension(api, ORIGIN, extension_approval(), 1000))
+    };
+    let advance = |store: &mut Store<MemoryStorage>, api: &mut Script| {
+        block_on(store.provisiond_advance_extension(api, ORIGIN, "machine-a", false, 1000))
+    };
+    let delete = |store: &mut Store<MemoryStorage>, api: &mut Script| {
+        let approval = DeleteApproval {
+            abandon_unfinished: false,
+            ..unfinished_delete()
+        };
+        block_on(store.provisiond_delete(api, ORIGIN, approval, 1000))
+    };
+
+    // The balance is not open, or one was enrolled here instead.
+    let mut closed = from_list(&store);
+    assert!(approve(&mut closed, &mut api).is_err());
+    account(&mut closed);
+    assert!(approve(&mut closed, &mut api).is_err());
+    assert!(api.requests.is_empty());
+
+    let mut store = from_list(&store);
+    api.reply(
+        200,
+        json!({"spending_token":format!("pvd_s_{}", "c".repeat(64)),"credential_generation":1}),
+    );
+    let recovery = format!("pvd_r_{}", "b".repeat(64));
+    block_on(store.provisiond_restore(&mut api, ORIGIN, &recovery)).unwrap();
+    let opened = api.requests.len();
+    let sent = |api: &Script| {
+        let requests = api.requests[opened..].iter();
+        requests.filter(|r| r.1.is_some()).count()
+    };
+    // Another balance of this origin, or a machine that is gone: no approval.
+    for reply in &no_target {
+        answer(&mut api, reply);
+        assert!(approve(&mut store, &mut api).is_err());
+    }
+    let mut wrong = extension_approval();
+    wrong.vendor_id = OP.into();
+    api.reply(200, runway.clone());
+    let wrong = store.provisiond_approve_extension(&mut api, ORIGIN, wrong, 1000);
+    assert!(block_on(wrong).is_err());
+    assert!(delete(&mut store, &mut api).is_err());
+
+    api.reply(200, runway.clone());
+    let view = approve(&mut store, &mut api).unwrap();
+    assert_eq!(view["phase"], "extension_approved");
+    assert_eq!(view["observed"]["runway_until"], runway["runway_until"]);
+    let mut store = reopen(&store);
+    // The same read right before the request.
+    for reply in &no_target {
+        api.replies.clear();
+        answer(&mut api, reply);
+        balance(&mut api, 100);
+        assert_ne!(
+            advance(&mut store, &mut api).unwrap_or_default()["phase"],
+            "extension_open"
+        );
+    }
+    api.replies.clear();
+    assert_eq!(sent(&api), 0);
+    let accepted = send_extension(&mut store, &mut api, Some((200, runway.clone())));
+    assert_eq!(accepted["phase"], "extension_accepted");
+    let (path, body, _) = api.requests.last().unwrap();
+    assert_eq!(
+        path,
+        &format!("/v1/machines/{MACHINE}/actions/extend-runway")
+    );
+    assert!(body.is_some());
+    // The approval is spent, and the id gives a deletion no target.
+    let mut store = reopen(&store);
+    api.reply(200, runway.clone());
+    advance(&mut store, &mut api).unwrap();
+    assert!(delete(&mut store, &mut api).is_err());
+    assert_eq!(sent(&api), 1);
+}
+
 #[test]
 fn provisiond_saved_server_is_deleted_outside_a_session_by_its_own_approval() {
     use crate::modes::Mode::NoArtifactPin;
