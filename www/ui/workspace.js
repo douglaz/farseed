@@ -702,7 +702,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     }
     // Reconciling can withhold the list for a moment; only a list that is there retires a name.
     for (const names of saved.size && !waiting() ? [fleet.removed, fleet.known] : []) {
-      for (const name of [...names.keys()]) if (!saved.has(name)) { names.delete(name); changed = true; }
+      // A server that was ordered and never saved can be off the list too.
+      for (const name of [...names.keys()]) if (!saved.has(name) && !(names === fleet.removed && report.setup?.some(row => row.entry?.machine === name))) { names.delete(name); changed = true; }
     }
     if (changed) writeFleet();
   }
@@ -960,14 +961,16 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     topUpBaseline = (report.credit?.invoices ?? []).filter(item => item.outcome === 'paid').length;
     go('ai-credit');
   });
-  id('m8-remove-confirm').addEventListener('click', () => {
-    if (!ready || !target(machine) || removalBlock()) return;
-    fleet.removed.add(machine);
+  function removeFromList(name) {
+    fleet.removed.add(name);
     const saved = writeFleet();
     view = 'home';
-    notice = `${machine} was removed from this list. To bring it back, open Vault settings below.` +
+    notice = `${name} was removed from this list. To bring it back, open Vault settings below.` +
       (saved ? '' : ' This change lasts until you lock or reload.');
     refresh();
+  }
+  id('m8-remove-confirm').addEventListener('click', () => {
+    if (ready && target(machine) && !removalBlock()) removeFromList(machine);
   });
   document.querySelectorAll('[data-maintenance]').forEach(button => button.addEventListener('click', () => {
     if (!ready || !target(machine) || work(machine).session) return;
@@ -3717,6 +3720,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       topUpBaseline = (report.credit?.invoices ?? []).filter(item => item.outcome === 'paid').length;
       go('ai-credit');
     },
+    removeFromList,
     // A page of the server's rental, also for a server that was never saved.
     showRented(name, next) {
       if (!ready) return;

@@ -516,6 +516,47 @@ fn provisiond_sold_out_retries_a_refusal_and_reapproves_an_accepted_failure() {
 }
 
 #[test]
+fn provisiond_failed_order_that_names_a_machine_stays_until_the_machine_is_gone() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    approve(&mut store, &mut api, "machine-a");
+    let advance = |store: &mut Store<MemoryStorage>, api: &mut Script| {
+        block_on(store.provisiond_advance(api, &mut IntroductionStub, ORIGIN, false, false, 1000))
+            .unwrap()
+    };
+    balance(&mut api, 800);
+    api.reply(200, json!({"offers":[offer()]}));
+    api.replies.push_back(None);
+    advance(&mut store, &mut api);
+    let mut failed = operation(api.requests.last().unwrap().2.as_deref().unwrap(), "failed");
+    failed["error"] = json!({"kind":"internal","details":{}});
+    failed["machine_id"] = json!(MACHINE);
+    api.reply(200, json!({"operations":[failed],"next_cursor":null}));
+    api.reply(200, failed);
+    assert_eq!(advance(&mut store, &mut api)["phase"], "failed");
+    let kept = json!([{"machine":"machine-a","vendor_id":MACHINE,"failed_order":OP}]);
+    let mut store = reopen(&store);
+    assert_eq!(store.provisiond_status(ORIGIN)["machines"], kept);
+    // The next order leaves it as it is.
+    approve(&mut store, &mut api, "machine-b");
+    let mut store = reopen(&store);
+    assert_eq!(store.provisiond_status(ORIGIN)["machines"], kept);
+    let mut gone = runway_view("2027-01-01T00:00:00Z");
+    gone["state"] = json!("deleted");
+    api.reply(200, gone);
+    balance(&mut api, 800);
+    let view =
+        block_on(store.provisiond_machine_status(&mut api, ORIGIN, "machine-a", 2000)).unwrap();
+    assert_eq!(view["phase"], "gone");
+    let status = reopen(&store).provisiond_status(ORIGIN);
+    assert_eq!(
+        (&status["machines"], &status["gone"]),
+        (&json!([]), &json!(["machine-a"]))
+    );
+}
+
+#[test]
 fn provisiond_restore_refuses_a_different_recovery_credential_before_sending() {
     let mut store = ready();
     account(&mut store);

@@ -82,8 +82,12 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   const pace = view => ['deleting', 'extension_reviving', 'creating'].includes(state(view)) ? RENTED_PACE.moving : state(view) === 'working' ? RENTED_PACE.working
     : state(view) === 'deletion_unknown' ? RENTED_PACE.open : graceEnd(view) > Date.now() ? Math.min(graceEnd(view) - Date.now() + 1000, 0x7fffffff) : undefined;
 
+  // The order of a server that ended as failed while the provider named that server, from the vault's own record.
+  const failedOrder = name => /^(gone|delet)/.test(state(seen.get(name)) ?? '') ? undefined
+    : vault().status.machines?.find(server => server.machine === name && server.failed_order);
+
   // One line for a server that cannot be worked on now. Its page then shows nothing but the rental.
-  const label = name => ({gone: ['Deleted', ''], deleting: ['Being deleted', ''], deletion_unknown: ['Deletion not confirmed', 'warn'], deletion_not_found: ['Deletion not confirmed', 'warn'],
+  const label = name => failedOrder(name) ? ['Order failed', 'warn'] : ({gone: ['Deleted', ''], deleting: ['Being deleted', ''], deletion_unknown: ['Deletion not confirmed', 'warn'], deletion_not_found: ['Deletion not confirmed', 'warn'],
     grace: ['Paid time is over', 'warn'], extension_reviving: ['Switching on', 'rec'], extension_revival_failed: ['Switched off', 'warn'], stopped: ['Switched off', 'warn']})[isGone(name) ? 'gone' : state(seen.get(name))];
 
   function pause() {
@@ -311,9 +315,14 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
       : `Your relay pass lasts until ${clock(pass.at)}. Farseed reaches this server through it.`);
     if (pass.renew) button(box, 'Renew pass', relay.renew);
   }
+  // It stays until the provider deleted the server or the person takes it off the list.
+  function drawFailedOrder(parent, {vendor_id}) {
+    const scene = trouble({phase: 'failed', operation: {machine_id: vendor_id}}, bound(read));
+    drawTrouble(parent, {...scene, more: [...scene.more, ['Remove from list', bound(({machine}) => workspace.removeFromList(machine))]]}, false);
+  }
   // The server at the provider: its state, or the one thing that waits for the person.
   function drawState(parent, view) {
-    const word = state(view), {machine: server = {}, extension, deletion} = view;
+    const word = state(view), {machine: server = {}, extension, deletion} = view, failed = failedOrder(here.machine);
     if (here.note) el(parent, 'p', here.note).setAttribute('role', 'status');
     const box = el(parent, 'section', '', word === 'grace' ? 'step needs-care' : 'step');
     const scene = (title, ...lines) => { el(box, 'h2', title); for (const line of lines) el(box, 'p', line); };
@@ -394,7 +403,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     }
     if (view.account_suspended) el(box, 'p', `The provider has blocked your balance. Farseed cannot change this. Write to the provider: ${settings().contact}.`);
     const end = graceEnd(view), late = end <= Date.now();
-    if (word === 'grace') {
+    if (word === 'grace' && !failed) {
       pill(box, 'Switched off', 'warn');
       el(box, 'h2', late ? 'Its time is over' : end ? `Kept until ${clock(end)}` : 'Kept for a short time');
       if (late) el(box, 'p', 'The provider deletes the server and its disk now.');
@@ -403,13 +412,15 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
         el(box, 'p', 'If your payment arrives too late, it stays in your balance, but this server and its disk are gone.');
       }
     } else {
-      pill(box, {running: 'Running', creating: 'Starting', stopped: 'Switched off', failed: 'Fault at the provider'}[word], word === 'running' ? 'ok' : 'warn');
+      pill(box, {running: 'Running', creating: 'Starting', stopped: 'Switched off', grace: 'Switched off', failed: 'Fault at the provider'}[word], word === 'running' ? 'ok' : 'warn');
       const {traffic} = server;
       facts(box, [['Paid until about', day(server.runway_until)], ['Balance', money(view)],
         ...(Number.isSafeInteger(traffic?.used_bytes) ? [['Sent this month', `${bytes(traffic.used_bytes)}${traffic.limit_bytes ? ` of ${bytes(traffic.limit_bytes)}` : ''}${traffic.observed_at ? `, read ${day(traffic.observed_at)}` : ''}`]] : [])]);
       el(box, 'p', 'The date moves a little with the bitcoin price.', 'hint');
-      drawPass(box);
+      if (!failed) drawPass(box);
     }
+    // Farseed never connects to the server of a failed order, so it sells no time for it.
+    if (failed) return void (word !== 'creating' && giveUp());
     if (approved(view) && !late) {
       el(box, 'p', 'You approved more time. It is not added yet.');
       button(box, 'Go on with adding time', ({machine}) => { const at = enter(machine, 'time'); workspace.showRented(machine, 'rented-server'); return pay(at); }, {name: 'primary'});
@@ -419,7 +430,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   }
   const drawTrouble = (parent, scene, bar) => drawScene(parent, scene, bar, details);
   const details = () => [`Provider: ${settings().name}`, `Server: ${here.machine}`, `Server at the provider: ${vendorId(here.machine) ?? 'unavailable'}`,
-    `Request: ${got()?.deletion?.operation?.id ?? got()?.extension?.extension_key ?? 'unavailable'}`, `Time: ${new Date().toISOString()}`].join('\n');
+    `Request: ${got()?.deletion?.operation?.id ?? got()?.extension?.extension_key ?? failedOrder(here.machine)?.failed_order ?? 'unavailable'}`, `Time: ${new Date().toISOString()}`].join('\n');
 
   function drawTime(parent) {
     const {machine, price, paid, note} = here;
@@ -554,7 +565,9 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     });
     else if (!shut && !slots.server.hidden) {
       // A wait or a paid time that ends changes what the buttons do, with no new word from the provider.
-      paint(slots.server, [here.machine, got(), here.note, said(), graceEnd(got()) <= Date.now(), waiting(got()?.machine ?? got()), held === here.machine && holds(name), relay.lasts(name)], () => {
+      const failed = failedOrder(name);
+      paint(slots.server, [here.machine, failed, got(), here.note, said(), graceEnd(got()) <= Date.now(), waiting(got()?.machine ?? got()), held === here.machine && holds(name), relay.lasts(name)], () => {
+        if (failed) drawFailedOrder(slots.server, failed);
         if (got()) drawState(slots.server, got());
         else el(slots.server, 'p', 'Asking the provider…', 'step').setAttribute('role', 'status');
       });

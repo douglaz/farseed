@@ -787,6 +787,48 @@ export const rentalScenarios = {
     check(!/on its way/.test(seen()), 'a stop is no progress');
     says('Farseed does not know this answer');
   },
+  // An order that failed while the provider names a server for it: the vault keeps it, and the page says so after every opening.
+  async rentalFailedOrder({q, open, expect, check, asks, says, seen, press, tap, account, orderSmall, comeBack, relock, send, report, serve, owned, running, world, shot}) {
+    account();
+    await open();
+    await orderSmall();
+    const lost = {machine: 'server-1', vendor_id: 'v9', failed_order: 'o1'}, words = 'The order failed, but there may be a server';
+    await comeBack(() => {
+      world.status = {...world.status, phase: 'failed', approval: null, machines: [lost]};
+      return {phase: 'failed', operation: {id: 'o1', failure: 'other', machine_id: 'v9'}};
+    }, {phase: 'operation'});
+    says(words);
+    world.machine = running({}, {id: 'v9'});
+    const reopen = async more => { relock(); send(report(more)); await serve(); };
+    const orders = asks('advance').length, row = '[data-machine-name="server-1"]';
+    await reopen();
+    expect('home', 'nothing is under way');
+    check(q(row).innerText.includes('Order failed'), `the list says it: ${q(row).innerText.replace(/\s+/g, ' ')}`);
+    await shot('F1-home');
+    tap(row);
+    await serve();
+    for (const text of [words, 'The provider names a server for this order: v9. It may be billing.', 'Copy details for the provider', 'Running']) says(text);
+    check(!/Add time|Setup pending|Installed AI tools/.test(seen()), 'no time is sold for it, and no work is offered');
+    check(asks('advance').length === orders, 'the order is not asked about again');
+    await shot('F1-server');
+    // A later server is saved: the failed order neither takes its place nor goes away.
+    const {poc_targets: [target]} = owned(), saved = {poc_targets: [{...target, machine: 'server-2'}]};
+    world.status = {...world.status, machines: [{machine: 'server-2', vendor_id: 'v2'}, lost]};
+    await reopen(saved);
+    expect('home', 'the later order is finished');
+    check(asks('advance').length === orders && q(row).innerText.includes('Order failed'), 'it is still in the list');
+    tap(row);
+    await serve();
+    await press('Remove from list');
+    expect('home', 'it is put aside');
+    await reopen(saved);
+    check(!q(row) && q('[data-restore-server="server-1"]'), 'it stays off the list, and can be brought back');
+    // Once the provider deleted the server there is nothing left to say.
+    world.status = {...world.status, machines: [{machine: 'server-2', vendor_id: 'v2'}], gone: ['server-1']};
+    q('[data-restore-server="server-1"]').click();
+    await reopen(saved);
+    check(q(row).innerText.includes('Deleted'), 'the server is gone');
+  },
   // ARC-30: the smallest first payment, on the review and beside the invoice.
   async rentalSmallestPayment({open, says, orderSmall, world, account, cards, press, tap, serve}) {
     account();

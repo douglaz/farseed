@@ -185,7 +185,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   // The vault names no servers while it checks its saved work, and also when it has none.
   const resting = () => ['suspended', 'reconciling', 'ended'].includes(report.lifecycle_state);
   const waitingServer = () => resting() ? undefined
-    : status.machines?.find(server => !saved(server.machine))?.machine;
+    // An earlier order that failed is not the one that waits for its first contact.
+    : status.machines?.find(server => !saved(server.machine) && !(server.failed_order && status.phase === 'first_contact'))?.machine;
   const name = () => status.approval?.machine ?? answer?.endpoint?.machine ?? waitingServer();
   // An order that was approved and has no saved server yet. `left`: the person is choosing again.
   const running = () => Boolean(settings && ready) && (activating || (phaseOpen.includes(status.phase)
@@ -1043,6 +1044,14 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     settings: () => settings, vault: () => ({ready, report, status}), relay, sats, bytes, clock});
 
   const payTitle = 'Pay for your server';
+  // The server lists show these words too. An answer of the provider comes without a new report of the vault.
+  let labels = '[]';
+  function drawLabels() {
+    const now = JSON.stringify([...(status.machines ?? []).map(server => server.machine), ...status.gone ?? []].map(name => [name, rented.label(name)]));
+    if (!ready || labels === now) return;
+    labels = now;
+    workspace.render();
+  }
   function draw() {
     if (!settings) return;
     const view = workspace.view();
@@ -1109,6 +1118,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     // Last, when every part is drawn: what cannot be pressed now.
     for (const node of document.querySelectorAll('[data-rental-part] button')) if ('off' in node.dataset) node.disabled = busy || node.dataset.off === 'yes';
     holdChanged();
+    drawLabels();
   }
 
   return {

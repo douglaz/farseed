@@ -471,9 +471,15 @@ impl<S: Storage> Store<S> {
         self.purchases_for_balance(account.key())
             .filter_map(|p| {
                 let id = p.vendor_machine.as_ref()?;
-                p.gone
-                    .is_none()
-                    .then(|| json!({"machine":p.plan.approval.machine,"vendor_id":id}))
+                if p.gone.is_some() {
+                    return None;
+                }
+                let mut server = json!({"machine":p.plan.approval.machine,"vendor_id":id});
+                // The provider ended this order as failed and still named the machine.
+                if let Some(operation) = &p.failed {
+                    server["failed_order"] = operation["id"].clone();
+                }
+                Some(server)
             })
             .collect()
     }
