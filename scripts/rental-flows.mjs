@@ -42,6 +42,7 @@ export function rentalKit({q, check, message, posted, settled, base, send, scree
   offer: offer('small', 2, 4, 40), standing_modes: [], ...more});
   Object.assign(answers, {
     machine_status: () => (typeof world.machine === 'function' ? world.machine() : world.machine ?? running()),
+    extension_price: () => world.price ?? {phase: 'extension_price', price_sats: 10000},
     approve_extension: ({approval}) => ({phase: 'extension_approved', extension_key: 'x1', approval}),
     advance_extension: ask => (typeof world.more === 'function' ? world.more(ask) : world.more ?? invoice({id: 'd2', requested_sats: 7000})),
     dispose_extension: () => { world.machine = running(); return {phase: 'extension_disposed'}; },
@@ -644,6 +645,67 @@ export const rentalScenarios = {
     says('The provider asks us to wait');
     check(asks('approve').length === 0, 'nothing is approved during the wait');
   },
+  // A restored vault is asked once for its old balance. The old access is called ended only after the provider's word.
+  async rentalRestored({q, open, send, report, serve, expect, check, asks, says, seen, press, world, message, settled, tap, visible, shot, running}) {
+    const gone = state => ({state, seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'});
+    const rental = {provider: 'provisiond', origin: 'https://balance.example', vendor_id: 'v1'};
+    const restored = () => report({restored: true, poc_targets: [{machine: 'server-1', host: '192.0.2.10', port: 22, user: 'root', pin: 'SHA256:' + 'A'.repeat(43), restored: true, rental}]});
+    const unlock = async () => { send(gone('none')); await settled(); send(restored()); await serve(); };
+    message({deployment_ready: true});
+    await unlock();
+    expect('home', 'a vault that was just restored');
+    says('Did you have a balance at Example Cloud?');
+    await shot('E1');
+    // “Not now” leaves the same field in the vault settings and on the server.
+    await press('Not now');
+    check(!visible(q('#m16-restored')), 'the question is not asked again');
+    q('#m4-vault-options').open = true;
+    says('Did you have a balance at Example Cloud?');
+    tap('[data-machine-name="server-1"]');
+    expect('machine-detail', 'the restored server');
+    says('open your balance with its recovery code');
+    check(visible(q('[data-maintenance="health"]')) && asks('machine_status').length === 0, 'the rest of the page stays, and nothing is asked');
+    await shot('E1-server');
+    // The next restore: a wrong code, a lost answer, and the balance.
+    send(gone('locked'));
+    await unlock();
+    const answers = [{phase: 'recovery_rejected'}, {phase: 'recovery_unanswered'}, {restored: true}];
+    world.answers = {restore: () => {
+      const answer = answers.shift();
+      if (answer.restored) world.status = {...world.status, phase: 'enrolled', account: true};
+      return answer;
+    }, confirm_recovery_saved: () => { world.status = {...world.status, recovery_confirmed: true}; return {confirmed: true}; }};
+    world.balance = {available_sats: 4000};
+    for (const text of ['This code does not open a balance at Example Cloud.', 'Enter the same code again.']) {
+      q('#m16-old-code').value = 'pvd_r_' + 'e'.repeat(64);
+      await press('Open balance');
+      says(text);
+      check(!/has ended/.test(seen()) && q('#m16-old-code').value, 'nothing is called ended, and the code stays');
+    }
+    await press('Open balance');
+    says('The old access to this balance has ended. It has 4,000 sats.');
+    check(![...document.querySelectorAll('input')].some(field => field.value.includes('pvd_r_')), 'the code is gone from the page');
+    const keep = [...document.querySelectorAll('#m16-restored button')].at(-1);
+    check(keep.textContent === 'I have it. Go on' && keep.disabled, 'a weak passphrase is agreed to first');
+    await shot('E1-open');
+    // More time on the restored server: what the provider says now, the warning, and the person keeps the code first.
+    world.machine = running({offer: null, extension: null});
+    tap('[data-machine-name="server-1"]');
+    await serve();
+    says('Paid until about');
+    check(!/Give up this server/.test(seen()), 'no deletion after a restore');
+    await press('Add time');
+    for (const text of ['At most 11,000 sats.', 'Paid until about', 'The server’s ID at Example Cloud', 'Another device may have added time already.', 'Keep its recovery code.']) says(text);
+    check(![...document.querySelectorAll('#m16-job button')].some(button => button.textContent.startsWith('Approve')), 'no payment before the code is kept');
+    tap('#m16-weak');
+    await press('I have it. Go on');
+    await shot('E1-time');
+    world.more = {phase: 'extension_accepted'};
+    await press('Approve and pay');
+    check(JSON.stringify(asks('approve_extension').map(({approval}) => [approval.vendor_id, approval.max_commitment_sats])) === '[["v1",11000]]', 'one approval for the listed id');
+    says('The provider confirmed the added time.');
+    check(asks('delete').length === 0, 'and nothing is deleted');
+  },
   // An invoice of a balance that cannot be reached is not offered.
   async rentalClosedInvoice({q, open, check, says, world, account, serve, offer, visible}) {
     account({phase: 'funding', approval: {offer: offer('small', 2, 4, 40), region: 'nbg1', machine: 'server-1', relay: 'wss://relay.example/', max_commitment_sats: 11000}});
@@ -688,7 +750,12 @@ export const rentalScenarios = {
     says('so there is nothing to pay now');
     world.more = {phase: 'extension_refused', retry_at_ms: null, answer: {refused: {reason: {cap_too_low: {required_sats: 12500}}, observed_at_ms: Date.now()}}};
     await press('Approve');
-    says('The price changed. Nothing was added yet.');
+    says('The price changed');
+    says('Nothing was added yet.');
+    const questions = asks('extension_price').length;
+    world.price = {phase: 'extension_price', price_sats: 11500};
+    await press('Look again');
+    check(asks('extension_price').length === questions + 1, 'one question for a press');
     says('At most 12,500 sats');
     // A refusal that asks to wait ends the approval. One press approves the same again, with what stands on the server.
     world.more = {phase: 'extension_refused', approval: {max_commitment_sats: 12500}, retry_at_ms: Date.now() + 900000, answer: {refused: {reason: {rate_limited: {retry_after_ms: 900000}}, observed_at_ms: Date.now()}}};
@@ -704,6 +771,7 @@ export const rentalScenarios = {
     const unpinned = {standing_modes: [{mode: 'no_artifact_pin', label: 'An installation with no artifact pin'}]};
     await openServer(running({extension: waiting, ...unpinned}));
     check(!seen().includes('You approved more time.'), 'the old approval does not name the mode');
+    world.price = undefined;
     world.more = {phase: 'extension_refused', approval: {max_commitment_sats: 11000}, retry_at_ms: Date.now() - 1, answer: {refused: {reason: {rate_limited: {retry_after_ms: 1}}, observed_at_ms: Date.now() - 1}}};
     await press('Add time');
     says('an installation with no artifact pin');
@@ -829,7 +897,6 @@ export const rentalScenarios = {
     const {approval} = asks('delete').at(-1);
     check(approval.machine === 'server-2' && approval.vendor_id === 'v2' && approval.modes.length === 0, 'the approval beside the tick');
   },
-  // An answer that comes late goes on with nothing, and is kept for its own server.
   // Two servers that both gave no answer look alike: the button is the one of the server on the screen.
   async rentalTwoSilent({check, asks, press, twoServers}) {
     const {show, reads} = await twoServers();
@@ -839,6 +906,7 @@ export const rentalScenarios = {
     await press('Try again');
     check(asks('machine_status').length === before + 1 && asks('machine_status').at(-1).machine === 'server-1', 'the press reads this server');
   },
+  // An answer that comes late goes on with nothing, and is kept for its own server.
   async rentalLateAnswers({expect, check, asks, press, world, twoServers}) {
     const {hold, release, click, show, deletion} = await twoServers();
     await show('server-1');
@@ -852,12 +920,12 @@ export const rentalScenarios = {
     check(asks('machine_status').slice(before).some(ask => ask.machine === 'server-1'), 'the first server is read again');
     expect('machine-detail', 'the person stays where they are');
     await show('server-1');
-    const priced = asks('quote').length;
+    const priced = asks('extension_price').length;
     hold('read');
     await click('Add time');
     workspace.go('home');
-    await release('read', {offers: world.offers});
-    check(asks('quote').length === priced, 'no price for a screen that was left');
+    await release('read', world.balance);
+    check(asks('extension_price').length === priced, 'no price for a screen that was left');
     await show('server-1');
     await deletion();
     hold('delete');
@@ -928,6 +996,47 @@ export const rentalScenarios = {
     says('At most 11,000 sats.');
     await later();
     says('It is too late to add time');
+  },
+  // The price of more time: one question for a press, whatever the list of sizes says, and no approval without its answer.
+  async rentalPrice({open, check, asks, says, seen, press, hide, send, serve, report, world, running, owned, openServer, shot}) {
+    world.offers = [];
+    await open(owned());
+    await openServer(running({offer: null}));
+    const asked = () => asks('extension_price').length;
+    const none = () => check(!/Approve/.test(document.querySelector('#m16-job').innerText) && asks('approve_extension').length === 0, 'nothing to approve');
+    await press('Add time');
+    says('At most 11,000 sats.');
+    check(asked() === 1 && JSON.stringify(asks('extension_price')[0]) === JSON.stringify({action: 'extension_price', machine: 'server-1', additional_seconds: 2592000}), 'the question');
+    document.querySelector('#m4-back').click();
+    for (const [price, text, name] of [[{refused: {reason: {halted: 'rate_unavailable'}, observed_at_ms: 0}}, 'The provider has no price for this server now', 'D2-noprice'],
+      [{phase: 'no_network'}, 'The provider does not answer'], [{refused: {reason: 'extension_unsupported', observed_at_ms: 0}}, 'The provider does not add time to this server now'],
+      [{phase: 'extension_price_accepted'}, 'the provider took it as an order', 'D2-wrong']]) {
+      world.price = price;
+      await openServer(running());
+      const before = asked();
+      await press('Add time');
+      says(text);
+      none();
+      check(asked() === before + 1, 'one question for a press');
+      if (name) await shot(name);
+      document.querySelector('#m4-back').click();
+    }
+    // Hidden before the answer: the page does not ask by itself.
+    world.price = undefined;
+    await openServer(running());
+    world.answers = {extension_price: () => undefined};
+    await press('Add time');
+    const before = asked();
+    world.answers = undefined;
+    hide(true);
+    hide(false);
+    send(report(owned()));
+    await serve();
+    check(asked() === before, 'no question without a press');
+    none();
+    await press('Try again');
+    says('At most 11,000 sats.');
+    check(!seen().includes('does not answer') && asked() === before + 1, 'one more question');
   },
   // After an error the page says what the worker shows, and no more.
   async rentalErrors({q, open, check, says, seen, press, world, running, owned, openServer, iso, unpinned}) {

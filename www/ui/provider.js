@@ -93,6 +93,9 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   let wake;
   let loop = Promise.resolve();
   let nameTyped = false;
+  // A vault that was restored on this page asks once for the balance it had. Nothing of that is stored.
+  let absent = false;
+  let asksOld = false;
   const slots = {};
   const painted = new Map();
   const open = new Map();
@@ -172,6 +175,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     if (!heading) return;
     heading.tabIndex = -1;
     heading.focus({preventScroll: true});
+    // Not behind the bar at the top.
+    if (heading.getBoundingClientRect().top < 70) heading.scrollIntoView({block: 'center'});
   }
 
   const phaseOpen = ['approved', 'funding', 'unknown', 'order_not_found', 'refused', 'not_on_sale', 'terms_changed', 'operation', 'first_contact'];
@@ -548,7 +553,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         : 'The provider did not answer. Try again.'};
       if (reopening.includes(got.phase)) {
         if (workspace.view() === 'rent-server') missing = got;
-        else if (!beside) answer = got;
+        else if (!beside && workspace.view() !== 'home') answer = got;
       }
       return;
     }
@@ -559,7 +564,10 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     listed = false;
     if (!await readStatus()) return;
     if (beside || rentedView()) await rented.reopened();
-    else if (isOpen()) { show(); again(0); } else await choose();
+    else if (workspace.view() === 'home') {
+      asksOld = false;
+      balance = await ask('read', {request: {read: 'balance'}});
+    } else if (isOpen()) { show(); again(0); } else await choose();
   }
   const details = () => [`Provider: ${settings.name}`, `Server: ${name() ?? 'unavailable'}`,
     `Server at the provider: ${status.machines?.find(server => server.machine === name())?.vendor_id ?? answer?.operation?.machine_id ?? 'unavailable'}`,
@@ -604,6 +612,51 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     field.autocomplete = 'off';
     button(parent, prefix === 'm16-closed' ? 'Open balance with its code' : 'Open balance', () => openBalance(field, prefix));
     problem(parent, prefix);
+  }
+  // The button after which a balance can be paid into. A weak passphrase needs a tick first.
+  function keepButton(parent, foot, text, act) {
+    const weak = weakPassphrase();
+    let agreed;
+    if (weak) {
+      const box = el(parent, 'section', '', 'step needs-care');
+      el(box, 'p', 'Your vault has no passphrase, or a short one. Anyone who can open this browser, or copy its data, can spend this balance and delete the servers bought with it.');
+      const label = el(box, 'label');
+      agreed = el(label, 'input');
+      agreed.type = 'checkbox';
+      agreed.id = 'm16-weak';
+      label.append('I understand. Go on with this passphrase.');
+    }
+    const next = button(foot(), text, act, {name: 'primary', off: weak});
+    agreed?.addEventListener('change', () => {
+      next.dataset.off = agreed.checked ? '' : 'yes';
+      next.disabled = busy || !agreed.checked;
+    });
+  }
+  // A balance that was opened with its recovery code after a restore: the person keeps that code.
+  const unkept = () => Boolean(report.restored && status.account && !status.closed && !status.recovery_confirmed);
+  function drawKeep(parent) {
+    const box = el(parent, 'section', '', 'step');
+    el(box, 'h2', `Your balance at ${settings.name} is open here`);
+    el(box, 'p', `The old access to this balance has ended.${money() === undefined ? '' : ` It has ${sats(money())} sats.`}`);
+    el(box, 'p', 'Keep its recovery code. If you lose both this code and the data in this browser, the balance is lost and nobody can open it again.');
+    keepButton(box, () => box, 'I have it. Go on', async () => {
+      const got = await ask('confirm_recovery_saved');
+      if (got.dropped) return;
+      if (!got.confirmed) note = 'Nothing was saved. Press again.';
+      await readStatus();
+    });
+    if (typeof note === 'string' && note) el(box, 'p', note).setAttribute('role', 'alert');
+  }
+  // The question for the balance of the vault that was restored.
+  function drawOld(parent) {
+    const box = el(parent, 'section', '', 'step');
+    el(box, 'h2', `Did you have a balance at ${settings.name}?`);
+    el(box, 'p', 'Your 12 words do not open it. Its own recovery code does. Your servers work without it, and with it you can add time to them.');
+    el(box, 'p', 'Opening it here ends the access of the old phone to this balance.');
+    recoveryField(box, 'm16-old');
+    if (!asksOld) return;
+    button(box, 'Not now', () => { asksOld = false; });
+    el(box, 'p', 'You can do this later in “Vault settings”.', 'hint');
   }
   function problem(parent, prefix) {
     const line = el(parent, 'p', note?.[prefix] ?? '', 'step-error');
@@ -920,21 +973,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         }
         el(parent, 'p', 'If you lose both this code and the data in this browser, the balance is lost and nobody can open it again.');
         if (pending) el(parent, 'p', 'If you leave this page before saving, enter your invitation code again. It works until your first payment.', 'hint');
-        let agreed;
-        if (weak) {
-          const box = el(parent, 'section', '', 'step needs-care');
-          el(box, 'p', 'Your vault has no passphrase, or a short one. Anyone who can open this browser, or copy its data, can spend this balance and delete the servers bought with it.');
-          const label = el(box, 'label');
-          agreed = el(label, 'input');
-          agreed.type = 'checkbox';
-          agreed.id = 'm16-weak';
-          label.append('I understand. Go on with this passphrase.');
-        }
-        const next = button(el(parent, 'div', '', 'sticky-cta'), pending ? 'I saved it. Go to payment' : 'I have it. Go on', codeSaved, {name: 'primary', off: weak});
-        agreed?.addEventListener('change', () => {
-          next.dataset.off = agreed.checked ? '' : 'yes';
-          next.disabled = busy || !agreed.checked;
-        });
+        keepButton(parent, () => el(parent, 'div', '', 'sticky-cta'), pending ? 'I saved it. Go to payment' : 'I have it. Go on', codeSaved);
       });
       return title;
     }
@@ -989,7 +1028,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   }
 
   // The page of a server that is paid from the balance.
-  const rented = createRented({ask, background, readStatus, el, button, copyButton, paint, slots, workspace, showInvoice, kind, trouble, drawTrouble,
+  const rented = createRented({ask, background, readStatus, recoveryField, unkept, drawKeep, el, button, copyButton, paint, slots, workspace, showInvoice, kind, trouble, drawTrouble,
     quiet: () => Math.max(0, quiet - Date.now()), said: () => note, waiting: got => Boolean(got) && retryAt(got) > Date.now(),
     settings: () => settings, vault: () => ({ready, report, status}), sats, bytes, clock});
 
@@ -1030,19 +1069,32 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     relayField(screen === 'review');
     if (id('rent-pay-title').textContent !== title) id('rent-pay-title').textContent = title;
     rented.draw();
-    for (const node of document.querySelectorAll('[data-rental-part] button')) if ('off' in node.dataset) node.disabled = busy || node.dataset.off === 'yes';
-    holdChanged();
+    const only = (key, on, words, build) => {
+      slots[key].hidden = !on;
+      if (on) paint(slots[key], words, () => build(slots[key]));
+      else if (painted.delete(slots[key])) slots[key].replaceChildren();
+    };
+    const without = ready && Boolean(status.phase) && !(pending || unsaved || status.account);
     // The one trace for a person without a code: a field in the fold that is there today.
-    slots.fold.hidden = !ready || view !== 'rent-server' || Boolean(pending || unsaved || status.account || !status.phase);
-    if (slots.fold.hidden) { painted.delete(slots.fold); slots.fold.replaceChildren(); }
-    else paint(slots.fold, ['fold', note?.['m16-fold']], () => invitation(slots.fold, 'm16-fold'));
-    slots.look.hidden = !(ready && view === 'rent-pay' && !mine && otherOpen() && (pending || status.account));
-    paint(slots.look, [slots.look.hidden], () => {
-      if (!slots.look.hidden) button(slots.look, `Look at the servers of ${settings.name}`, choose);
+    only('fold', without && view === 'rent-server', [note?.['m16-fold'], note?.['m16-old']], slot => {
+      invitation(slot, 'm16-fold');
+      const had = el(slot, 'details');
+      had.open = Boolean(note?.['m16-old']);
+      el(had, 'summary', `Open a balance you already have at ${settings.name}`);
+      recoveryField(had, 'm16-old');
     });
+    only('look', ready && view === 'rent-pay' && !mine && otherOpen() && Boolean(pending || status.account), [],
+      slot => button(slot, `Look at the servers of ${settings.name}`, choose));
+    // A restored vault rents nothing, so its field for the old balance is on Home: first as a question, then in the settings.
+    const old = ready && view === 'home' && Boolean(report.restored);
+    only('restored', old && (unkept() || asksOld && without), [unkept(), unkept() && money(), weakPassphrase(), note], unkept() ? drawKeep : drawOld);
+    only('reopen', old && without && !asksOld, [note], drawOld);
     // The other provider's review names an order here that may cost money.
     slots.other.hidden = !(ready && view === 'rent-confirm' && !mine && running());
     if (!slots.other.hidden) slots.other.textContent = `Your order for ${name() ?? 'a server'} at ${settings.name} is still open. It may be billing.`;
+    // Last, when every part is drawn: what cannot be pressed now.
+    for (const node of document.querySelectorAll('[data-rental-part] button')) if ('off' in node.dataset) node.disabled = busy || node.dataset.off === 'yes';
+    holdChanged();
   }
 
   return {
@@ -1065,6 +1117,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       add('order', 'prepend', 'm4-purchase-controls');
       slots.order.setAttribute('aria-live', 'polite');
       add('look', 'after', 'm4-purchase-controls');
+      add('restored', 'after', 'm10-restored-note');
+      add('reopen', 'append', 'm4-vault-options');
       add('server', 'after', 'm2-machine-summary');
       add('job', 'after', 'rented-server-title');
       add('fold', 'after', id('tau-step-machine-fold').querySelector('summary'));
@@ -1079,6 +1133,11 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     },
     sync(store, ceremony) {
       report = store;
+      if (store.state === 'none') absent = true;
+      else if (store.state === 'unlocked') {
+        if (absent) asksOld = Boolean(store.restored);
+        absent = false;
+      }
       const now = store.state === 'unlocked' && !ceremony && !['suspended', 'reconciling', 'ended'].includes(store.lifecycle_state);
       if (store.state !== 'unlocked' && ready) {
         drop();
