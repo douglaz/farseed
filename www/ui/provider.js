@@ -754,7 +754,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         main: ['Try again', again()], copy: true};
     }
   }
-  function drawTrouble(parent, scene, bar) {
+  function drawTrouble(parent, scene, bar, about = details) {
     const box = el(parent, 'section', '', 'step');
     el(box, 'h2', scene.title);
     for (const line of scene.text) el(box, 'p', line);
@@ -764,7 +764,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     if (scene.after) el(second, 'p', scene.after);
     if (scene.recovery) recoveryField(second, scene.recovery);
     for (const [text, act] of scene.more ?? []) button(box, text, act);
-    if (scene.copy) copyButton(box, 'Copy details for the provider', details);
+    if (scene.copy) copyButton(box, 'Copy details for the provider', about);
     if (scene.main) button(bar ? el(parent, 'div', '', 'sticky-cta') : box, ...scene.main, {name: bar ? 'primary' : '', off: scene.off});
   }
   function copyButton(parent, text, value) {

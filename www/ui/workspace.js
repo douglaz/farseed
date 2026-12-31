@@ -167,7 +167,7 @@ function healthStatus(base, view) {
   return text === 'Setup pending' ? base : ['Healthy', 'ok'];
 }
 
-const order = ['Needs attention', 'Unreachable', 'Needs your decision', 'Setup not finished', 'Paused', 'Purchase in progress', 'Working', 'Setup pending', 'Restored · not yet checked'];
+const order = ['Paid time is over', 'Needs attention', 'Unreachable', 'Switched off', 'Deletion not confirmed', 'Needs your decision', 'Setup not finished', 'Paused', 'Purchase in progress', 'Working', 'Setup pending', 'Restored · not yet checked'];
 // Most urgent first; Healthy last. Equal states keep their saved order.
 const severity = text => {
   const rank = order.indexOf(text);
@@ -366,7 +366,8 @@ export function exportReminder({exported, exportedPass, names, pass}) {
   }
   return passChanged ? 'Your relay pass changed after you exported your server list. Export it again so a restore uses the new pass.' : '';
 }
-export const orderStepText = {'rent-server': 'Choose a system and a size.', 'rent-confirm': 'Check your order. Nothing is ordered yet.'};
+export const orderStepText = {'rent-server': 'Choose a system and a size.', 'rent-confirm': 'Check your order. Nothing is ordered yet.',
+  'rent-pay': 'After the payment, Farseed goes on by itself.'};
 export const creditInvoicePending = invoice => Boolean(invoice && !['paid', 'expired_unpaid', 'abandoned'].includes(invoice.outcome));
 // Before the first top-up tells the real rate, every screen estimates with the same one.
 export const estimatedUsd = (sats, credit) => (sats * (creditUsdPerSat(credit) ?? 1 / 2000)).toFixed(2);
@@ -2400,6 +2401,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   // No server reads Healthy before the vault's view of its restore points is here: that view alone
   // rules out an incomplete rollback this phone has no record of.
   function serverStatus(name) {
+    // What the provider says of a rented server goes before an earlier reading of its health.
+    const rentedNow = rental?.label(name);
+    if (rentedNow) return rentedNow;
     const health = healthView(name);
     const status = healthStatus(savedStatus(name), health);
     if (points.get(name)?.rollback_at && health.kind === 'none' && status[1] === 'ok') return ['Health not checked', 'rec'];
@@ -2414,8 +2418,6 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   }
 
   function savedStatus(name) {
-    const rentedNow = rental?.label(name);
-    if (rentedNow) return rentedNow;
     const {session, task} = work(name);
     const verdict = task?.verdict ?? (!session ? target(name)?.latest_work?.verdict : undefined);
     if (purchaseOpen() && (purchase().machine === name || !name) || rental?.open() === name) return ['Purchase in progress', 'warn'];
@@ -2509,7 +2511,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     ].filter(name => name !== undefined));
     const rows = [...names].filter(name => !removed(name)).map(name => {
       const server = target(name);
-      const health = server ? healthView(name) : {kind: 'none'};
+      const health = server && !rental?.label(name) ? healthView(name) : {kind: 'none'};
       return [name, serverStatus(name), ...(server ? [`${server.host} · ${reach(server)}`, toolSummary(name), workNote(name),
         health.kind === 'none' ? undefined : health, checking(name)] : [])];
     });

@@ -3,7 +3,7 @@
 const MORE_SECONDS = 30 * 86400;
 const RENTED_PACE = {moving: 5000, open: 15000, paying: 15000};
 
-export function createRented({ask, background, readStatus, recoveryField, unkept, drawKeep, el, button: pressed, copyButton, paint, slots, workspace, showInvoice, kind: kindOf, trouble, drawTrouble, quiet, said, waiting,
+export function createRented({ask, background, readStatus, recoveryField, unkept, drawKeep, el, button: pressed, copyButton, paint, slots, workspace, showInvoice, kind: kindOf, trouble, drawTrouble: drawScene, quiet, said, waiting,
   settings, vault, sats, bytes, clock}) {
   // What the provider said last about each server, and when it was read.
   const seen = new Map();
@@ -316,6 +316,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     else if (['running', 'stopped'].includes(word)) button(box, 'Add time', () => open('time'));
     if (word !== 'creating') giveUp();
   }
+  const drawTrouble = (parent, scene, bar) => drawScene(parent, scene, bar, details);
   const details = () => [`Provider: ${settings().name}`, `Server: ${here.machine}`, `Server at the provider: ${vendorId(here.machine) ?? 'unavailable'}`,
     `Request: ${got()?.deletion?.operation?.id ?? got()?.extension?.extension_key ?? 'unavailable'}`, `Time: ${new Date().toISOString()}`].join('\n');
 
@@ -358,6 +359,9 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     const limited = paid?.limit && approval(paid.limit);
     const next = bound(limited ? at => (reason.rate_limited && !rental(machine) ? approve(at, limited) : open('time'))
       : reason || paid?.retry_at_ms && !paid.phase ? at => pay(at, {another_deposit: true}) : pay);
+    if (paid?.phase === 'extension_needs_fresh_read') {
+      return drawTrouble(parent, {title: 'The server could not be read', text: ['Farseed reads the server before it asks for a payment. No new payment was asked for.'], main: ['Try again', next]}, true);
+    }
     const scene = paid && (trouble(paid, next) ?? (kind(paid) === 'paying' ? undefined : trouble({phase: 'no_network'}, next)));
     if (scene && reason?.rate_limited && paid.limit) {
       scene.text.push(...(rental(machine) ? ['Nothing was added yet. “Try again” shows the price again before you approve.']

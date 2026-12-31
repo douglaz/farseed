@@ -272,6 +272,7 @@ export const rentalScenarios = {
     check(JSON.stringify(sent) === JSON.stringify([null, {checked: 'pass-1'}].map(item => item ?? undefined)), `the relay is asked before the order: ${JSON.stringify(sent)}`);
     expect('rent-pay', 'the server is made');
     says('Your server is on its way');
+    check(!/Choose a new or existing machine/.test(seen()), 'the line under the title belongs to another step');
     says('Payment arrived');
     await shot('A5');
     world.advance = ({relay}) => {
@@ -1025,6 +1026,47 @@ export const rentalScenarios = {
     workspace.go('home');
     await release('delete', {phase: 'deletion_accepted'});
     expect('home', 'a deletion does not call the person back');
+  },
+  // A paid time that is over stands on Home, first in the list, whatever this phone last read on the server itself.
+  async rentalHomeLabel({check, serve, settled, message, posted, iso, running, twoServers}) {
+    const {reads, show} = await twoServers();
+    // The page asks one server at a time.
+    const heard = new Set(), next = () => posted().map(item => item.request?.server_health).find(item => item && !heard.has(item.request));
+    for (let ask = next(); ask; ask = next()) {
+      heard.add(ask.request);
+      message({server_health: {request: ask.request, generation: '1', machine: ask.machine, health: {checked_utc: Math.floor(Date.now() / 1000), state: 'read', load1: 12, cores: 2,
+        mem_total: 4096, mem_available: 2048, disk_total: 40960, disk_available: ask.machine === 'server-1' ? 1024 : 20480, uptime_secs: 3600, units: [], failed_units: []}}});
+      await settled();
+    }
+    check(heard.size === 2, `both servers were read: ${heard.size}`);
+    reads['server-2'] = () => running({}, {id: 'v2', state: 'stopped', grace: {ends_at: iso(Date.now() + 3600000)}, committed_sats: 0});
+    await show('server-2');
+    workspace.go('home');
+    await serve();
+    const rows = [...document.querySelectorAll('#m2-home-machines [data-machine-name]')], over = rows.find(row => row.dataset.machineName === 'server-2');
+    check(over.querySelector('.pill').textContent === 'Paid time is over' && !over.querySelector('.meter'), `the health hides the rental: ${over.innerText}`);
+    check(rows[0] === over, `the most urgent is not first: ${rows[0].innerText}`);
+  },
+  // The details for the provider name the server of the page they stand on, not an order that is under way.
+  async rentalDetails({open, says, check, press, world, account, running, owned, openServer, offer}) {
+    const vault = owned();
+    account({phase: 'operation', approval: {offer: offer('small', 2, 4, 40), region: 'nbg1', machine: 'server-9', relay: 'wss://relay.example/', max_commitment_sats: 11000}});
+    world.advance = {phase: 'operation', operation: {id: 'o9', status: 'running'}};
+    await open(vault);
+    await openServer(running());
+    await press('Add time');
+    // The balance does not cover the time and the server could not be read: no payment is asked for.
+    world.more = {phase: 'extension_needs_fresh_read', deposit_sats: 7000};
+    await press('Approve and pay');
+    says('The server could not be read');
+    says('No new payment was asked for.');
+    world.more = {refused: {reason: 'suspended', observed_at_ms: Date.now()}};
+    await press('Try again');
+    says('The provider has blocked your balance');
+    let copied;
+    Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {writeText: async text => { copied = text; }}});
+    await press('Copy details for the provider');
+    check(/Server: server-1\n/.test(copied) && !/server-9|o9/.test(copied), `the details: ${copied}`);
   },
   // Hidden during the first read of a server, the page asks nothing until it is back.
   async rentalHidden({open, check, asks, says, settled, serve, hide, send, report, world, owned}) {
