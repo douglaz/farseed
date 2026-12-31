@@ -50,10 +50,11 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   const rental = name => vault().report.poc_targets?.find(server => server.machine === name && server.rental?.origin === settings().origin)?.rental;
   const vendorId = name => rental(name)?.vendor_id ?? vault().status.machines?.find(server => server.machine === name)?.vendor_id ?? seen.get(name)?.machine?.id;
   const holds = name => vault().report.sessions?.some(session => session.session_state !== 'ended' && session.bound_set?.includes(name));
-  // The orders are read after each step, and may name a server that the vault's last report does not know yet.
-  // After a deletion they name it no more: what the provider said last still belongs on its page.
+  // The status is read after each step, and may name a server that the vault's last report does not know yet.
+  // It names a server that the provider deleted as gone.
   const orders = () => (vault().report.setup ?? []).filter(row => row.entry?.vendor === 'provisiond').map(({entry}) => entry);
-  const bought = name => Boolean(rental(name) || seen.has(name) || [...vault().status.machines ?? [], ...orders()].some(server => server.machine === name));
+  const isGone = name => vault().status.gone?.includes(name);
+  const bought = name => Boolean(rental(name) || isGone(name) || [...vault().status.machines ?? [], ...orders()].some(server => server.machine === name));
   // The weaker modes that stand on a server. Both approvals name them again.
   const modes = view => (view?.standing_modes ?? []).map(({mode}) => mode);
   const stillTrue = () => (got()?.standing_modes ?? []).map(({label}) => `Still true for this server: ${label.toLowerCase()}.`);
@@ -83,7 +84,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
 
   // One line for a server that cannot be worked on now. Its page then shows nothing but the rental.
   const label = name => ({gone: ['Deleted', ''], deleting: ['Being deleted', ''], deletion_unknown: ['Deletion not confirmed', 'warn'], deletion_not_found: ['Deletion not confirmed', 'warn'],
-    grace: ['Paid time is over', 'warn'], extension_reviving: ['Switching on', 'rec'], extension_revival_failed: ['Switched off', 'warn'], stopped: ['Switched off', 'warn']})[state(seen.get(name))];
+    grace: ['Paid time is over', 'warn'], extension_reviving: ['Switching on', 'rec'], extension_revival_failed: ['Switched off', 'warn'], stopped: ['Switched off', 'warn']})[isGone(name) ? 'gone' : state(seen.get(name))];
 
   function pause() {
     clearTimeout(turn);
@@ -114,10 +115,10 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     if (machine === here.machine) again(works ? RENTED_PACE.working : wait ? 0 : pace(got()), read);
     return wait ? undefined : seen.get(machine);
   }
-  // Each server once after the vault opens, so that Home can say that a paid time is over, or that a server was deleted.
+  // Each server once after the vault opens, so that Home can say that a paid time is over.
   async function readAll() {
     const {status, report} = vault();
-    const servers = [...status.machines ?? [], ...(status.account ? [...(report.poc_targets ?? []).filter(server => rental(server.machine)), ...orders()] : [])];
+    const servers = [...status.machines ?? [], ...(status.account ? [...(report.poc_targets ?? []).filter(server => rental(server.machine))] : [])];
     for (const machine of new Set(servers.map(server => server.machine))) {
       if (quiet()) return;
       if (seen.has(machine)) continue;
@@ -234,8 +235,13 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     if (done.dropped) return;
     if (!done.error) held = undefined;
     await read(at);
-    at.note = done.error === WORKING ? NOT_SENT : done.error ? 'Nothing was changed. Look at the open commands again.'
-      : 'Farseed goes on without that result. Nothing was deleted, and no time was added.';
+    // An error may hide that the choice was saved. Only what is open now shows it.
+    const open = openCommands(), one = calls.length === 1;
+    at.note = done.error === WORKING ? NOT_SENT
+      : !done.error ? `Farseed goes on without ${one ? 'that result' : 'those results'}. Nothing was deleted, and no time was added.`
+      : ['silent', 'working'].includes(state(got(at))) ? 'We do not know yet if your choice was saved.'
+      : calls.every(call => open.includes(call)) ? 'Nothing was changed. Look at the open commands again.'
+      : `${one ? 'That command is' : 'Those commands are'} not open any more. Nothing was deleted, and no time was added.`;
   }
 
   // ---- Deletion. `approval`: as it stood beside the tick.
@@ -286,8 +292,10 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   function drawOpenCommands(box) {
     const calls = openCommands(), one = calls.length === 1;
     el(box, 'h2', one ? 'A command on this server has no result' : `${calls.length} commands on this server have no result`);
-    el(box, 'p', `${one ? 'It' : 'They'} may have run, and may still run late. Farseed will not know. Until you go on without ${one ? 'its result' : 'their results'}, the server cannot be deleted and no time can be added.`);
+    el(box, 'p', `${one ? 'It' : 'They'} may have run, and may still run late. Farseed will not know. Until you go on without ${one ? 'its result' : 'their results'}, ${rental(here.machine) ? '' : 'the server cannot be deleted and '}no time can be added.`);
     el(box, 'p', `Open: ${calls.map(call => `command ${call}`).join(', ')}`, 'hint');
+    const before = (got().extension.standing_calls ?? []).map(({call}) => call).filter(call => !calls.includes(call));
+    if (before.length) el(box, 'p', `You went on earlier without ${before.map(call => `command ${call}`).join(', ')}. This choice replaces that one.`);
     // The tick belongs to these commands: a redrawn screen keeps it only for the same ones.
     ticked(box, `m16-open-${calls.join('-')}`, one ? 'I go on without knowing if it ran.' : 'I go on without knowing if they ran.', one ? 'Go on without its result' : 'Go on without their results', at => goOn(at, calls));
     el(box, 'p', 'This deletes nothing and adds no time.', 'hint');

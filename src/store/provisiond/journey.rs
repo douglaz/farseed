@@ -478,6 +478,14 @@ impl<S: Storage> Store<S> {
             .collect()
     }
 
+    /// The servers that the provider deleted, from this vault's own record.
+    pub(super) fn gone_machines(&self, account: &BalanceAccount) -> Vec<&str> {
+        self.purchases_for_balance(account.key())
+            .filter(|p| p.gone.is_some())
+            .map(|p| p.plan.approval.machine.as_str())
+            .collect()
+    }
+
     pub(super) fn provisiond_purchase_status(&self, origin: &str) -> Value {
         let Some(account) = self.balance_account(origin) else {
             return json!({"phase":"no_account"});

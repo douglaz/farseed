@@ -1229,6 +1229,7 @@ impl<S: Storage> Store<S> {
             view["phase"] = json!("funding");
         }
         view["account"] = json!(account.is_some());
+        view["gone"] = json!(account.map(|account| self.gone_machines(account)));
         view["closed"] = json!(closed);
         view["invoice_issued"] = json!(account.map_or(Some(false), |a| self.invoice_issued(a)));
         view["recovery_confirmed"] = json!(account.is_some_and(|a| a.recovery_saved));

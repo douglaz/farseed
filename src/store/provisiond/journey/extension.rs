@@ -338,7 +338,9 @@ impl<S: Storage> Store<S> {
         self.record_revival(&extension, read).await?;
         let mut view = self.provisiond_extensions[&extension.key].view(read);
         if let Some(mut wait) = self.extension_command_wait(entry) {
-            view["waiting_for_commands"] = wait["waiting_for_commands"].take();
+            for calls in ["waiting_for_commands", "standing_calls"] {
+                view[calls] = wait[calls].take();
+            }
         }
         Ok(view)
     }
@@ -403,16 +405,18 @@ impl<S: Storage> Store<S> {
 
     fn extension_command_wait(&self, entry: &str) -> Option<Value> {
         let resource = Resource::Entry(entry.into());
-        let commands: Vec<_> = self
-            .dispatch
-            .unresolved(&resource)
-            .into_iter()
-            .filter(|call| self.dispatch.call_operation(*call) == Some(Operation::Exec))
-            .map(|call| json!({"call":call,"kind":Operation::Exec}))
-            .collect();
-        (!commands.is_empty()).then(
-            || json!({"phase":"extension_waiting_for_command","waiting_for_commands":commands}),
-        )
+        let mut commands = self.dispatch.unresolved(&resource);
+        commands.retain(|call| self.dispatch.call_operation(*call) == Some(Operation::Exec));
+        let named = |calls: &[u64]| -> Value {
+            let row = |call: &u64| json!({"call":call,"kind":self.dispatch.call_operation(*call)});
+            calls.iter().map(row).collect()
+        };
+        (!commands.is_empty()).then(|| {
+            // Going on without these commands replaces the standing choice, and drops its calls.
+            let standing = self.dispatch.standing_for(&resource);
+            json!({"phase":"extension_waiting_for_command","waiting_for_commands":named(&commands),
+                "standing_calls":standing.map(|record| named(&record.disposition.calls))})
+        })
     }
 
     fn extension_can_start(&self, target: &ExtensionTarget) -> bool {

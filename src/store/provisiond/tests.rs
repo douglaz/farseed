@@ -1313,6 +1313,10 @@ fn provisiond_lost_delete_stops_contact_only_after_exact_deletion_evidence() {
         block_on(store.provisiond_machine_status(&mut api, ORIGIN, "machine-a", 2200)).unwrap();
     assert_eq!(view["phase"], "gone");
     let mut store = reopen(&store);
+    assert_eq!(
+        store.provisiond_status(ORIGIN)["gone"],
+        json!(["machine-a"])
+    );
     let read =
         block_on(store.provisiond_read(&mut api, ORIGIN, Read::Machine { id: MACHINE.into() }))
             .unwrap();
@@ -2164,7 +2168,7 @@ fn provisiond_extension_respects_cloud_holds_and_destructive_continuations() {
         let call = open_command(&mut store);
 
         let blocked = json!({"phase":"extension_waiting_for_command",
-            "waiting_for_commands":[{"call":call,"kind":"exec"}]});
+            "waiting_for_commands":[{"call":call,"kind":"exec"}],"standing_calls":null});
         let approve = |store: &mut Store<MemoryStorage>, api: &mut Script| {
             block_on(store.provisiond_approve_extension(api, ORIGIN, extension_approval(), 1_001))
                 .unwrap()
@@ -2750,7 +2754,7 @@ fn open_command(store: &mut Store<MemoryStorage>) -> u64 {
 
 #[test]
 fn provisiond_open_commands_are_settled_by_name_outside_a_session() {
-    use crate::dispatch::{CallState, Resource};
+    use crate::dispatch::{CallState, Continuation, Disposition, Resource};
     let settle = |store: &mut Store<MemoryStorage>, calls: &[u64]| {
         let at = store.next;
         let done = block_on(store.provisiond_settle_commands(ORIGIN, "machine-a", calls.to_vec()));
@@ -2791,6 +2795,18 @@ fn provisiond_open_commands_are_settled_by_name_outside_a_session() {
     assert_eq!(settle(&mut store, &calls).unwrap()["outcome"], "unknown");
     assert_eq!(api.requests.len(), sent, "nothing is asked of the provider");
     assert!(settle(&mut store, &calls).is_err(), "once");
+    let later = open_command(&mut store);
+    api.reply(200, runway_view("2027-01-01T00:00:00Z"));
+    balance(&mut api, 800);
+    let view = block_on(store.provisiond_machine_status(&mut api, ORIGIN, "machine-a", 2000));
+    let named = |calls: &[u64]| -> Value {
+        let row = |call: &u64| json!({"call":call,"kind":"exec"});
+        calls.iter().map(row).collect()
+    };
+    let wait = &view.unwrap()["extension"];
+    assert_eq!(wait["waiting_for_commands"], named(&[later]));
+    assert_eq!(wait["standing_calls"], named(&calls), "what it replaces");
+    settle(&mut store, &[later]).unwrap();
     let replayed = reopen(&store);
     for mut store in [store, replayed] {
         for call in calls {
@@ -2803,6 +2819,19 @@ fn provisiond_open_commands_are_settled_by_name_outside_a_session() {
         assert_eq!(deletion.len(), 1);
         assert!(settle(&mut store, &deletion).is_err(), "a deletion");
     }
+
+    let (mut store, _) = saved_server();
+    let rebuilt = open_command(&mut store);
+    block_on(store.dispose(Disposition {
+        machine: "machine-a".into(),
+        calls: vec![rebuilt],
+        continuation: Continuation::DestructiveReinstall,
+        uncertainty: "fixture".into(),
+    }))
+    .unwrap();
+    let command = open_command(&mut store);
+    assert_eq!(open(&store), [command]);
+    assert!(settle(&mut store, &[command]).is_err(), "a rebuild stands");
 
     let (mut store, mut api) = saved_server();
     approve_extension(&mut store, &mut api);

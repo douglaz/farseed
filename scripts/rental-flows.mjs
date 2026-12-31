@@ -78,10 +78,12 @@ export function rentalKit({q, check, message, posted, settled, base, send, scree
     }
   };
   let last;
-  // As the vault does, the report has a row for each server that was approved, and names no list of saved servers when there is none.
+  const bought = new Set();
+  // As the vault does, the report has a row for each server that was approved, also once it is gone, and names no list of saved servers when there is none.
   const report = (more = {}) => {
+    for (const order of [world.status.approval, ...world.status.machines]) if (order) bought.add(order.machine);
     last = {...base(), provider_configuration: {recorded: true, paid_relay: 'wss://relay.example/', paid_relay_index: 0},
-      setup: [...new Set([world.status.approval, ...world.status.machines].filter(Boolean).map(({machine}) => machine))].map(machine => ({...setup[0], entry: {...setup[0].entry, machine}})), ...more};
+      setup: [...bought].map(machine => ({...setup[0], entry: {...setup[0].entry, machine}})), ...more};
     if (!last.poc_targets?.length) delete last.poc_targets;
     return last;
   };
@@ -515,7 +517,7 @@ export const rentalScenarios = {
     document.querySelector('#m16-delete').click();
     await press('Delete server');
     world.machine = running({phase: 'gone'}, {state: 'deleted', end_reason: 'customer'});
-    world.status = {...world.status, phase: 'enrolled', machines: []};
+    world.status = {...world.status, phase: 'gone', machines: [], gone: ['server-1']};
     await later();
     says('You deleted it.');
     says('Choose a new server');
@@ -1398,7 +1400,7 @@ export const rentalScenarios = {
   },
 
   // The setup of a server that the provider deleted is not called unfinished on the first screens.
-  async rentalDeletedSetup({q, open, check, says, world, owned, running, openServer, serve, visible, send, report, settled}) {
+  async rentalDeletedSetup({q, open, check, asks, says, world, owned, running, openServer, serve, visible, send, report, settled}) {
     const goal = 'Install and configure these selected tools on this machine: Hermes, Codex.\nStep 1 (Pre-change restore point): Verified restore point 20261222T230000Z-a1b2c3d4 was saved on this server before this change; keep it untouched.';
     const vault = owned({sessions: [], tasks: [{id: 't1', revision: 3, machine: 'server-1', start_session: 's1', status: 'paused', pause_reason: 'Stopped.', goal, requests: 0, steps: 1,
       limits: {requests: 100, steps: 200}, completed: [], verification: [], cycle_timings: []}]}), unfinished = () => report(vault);
@@ -1409,10 +1411,12 @@ export const rentalScenarios = {
     check(visible(q('#m15-work')) && q('#m15-work-state').textContent === 'The setup of server-1 is not finished.', 'a server that runs');
     await openServer(running({phase: 'gone'}, {state: 'deleted', end_reason: 'customer'}));
     says('You deleted it.');
-    // The same after the vault was opened anew: the orders name it no more, and the page asks once.
+    // The same after the vault was opened anew: its record names it, and nobody is asked.
+    let reads;
     for (const again of [false, true]) {
       if (again) {
-        world.status = {...world.status, phase: 'enrolled', machines: []};
+        world.status = {...world.status, phase: 'enrolled', machines: [], gone: ['server-1']};
+        reads = asks('machine_status').length;
         send({state: 'locked', seed_backup_stage: 'inactive'});
         await settled();
         send(unfinished());
@@ -1422,6 +1426,23 @@ export const rentalScenarios = {
       check(!visible(q('#m15-work')), `a server that is gone: ${q('#m15-work').innerText}`);
       check(q('[data-machine-name="server-1"] .pill').textContent === 'Deleted', `Home says so: ${q('[data-machine-name="server-1"]').innerText}`);
     }
+    check(asks('machine_status').length === reads, 'a server that is gone costs a question');
+  },
+  // A server of the person's own is no rental, and an order without a server yet is no question about one.
+  async rentalNotRented({open, check, asks, seen, world, account, endpoint, openServer, orderSmall, send, report, serve, settled}) {
+    account();
+    world.answers = {machine_status: () => ({error: 'refused'})};
+    await open({setup: [], poc_targets: [{...endpoint, pin: 'SHA256:' + 'A'.repeat(43)}]});
+    for (let turn = 0; turn < 2; turn++) await openServer();
+    check(!/does not answer|Give up this server/.test(seen()) && !document.body.dataset.rented, `a rental on a server of one's own: ${seen()}`);
+    const reads = asks('machine_status').length;
+    workspace.go('home');
+    await orderSmall();
+    send({state: 'locked', seed_backup_stage: 'inactive'});
+    await settled();
+    send(report());
+    await serve();
+    check(world.status.approval && !world.status.machines.length && asks('machine_status').length === reads, 'an order without a server is read as one');
   },
   // STA-24: a command without a result holds more time and the deletion back, until the person goes on without it.
   async rentalOpenCommand({q, open, check, asks, says, seen, press, send, report, serve, world, owned, running, openServer, visible, shot}) {
@@ -1460,10 +1481,25 @@ export const rentalScenarios = {
     q('[id^=m16-open]').click();
     world.answers = {settle_commands: settled};
     await press('Go on without their results');
+    says('Farseed goes on without those results.');
     check(JSON.stringify(asks('settle_commands').map(({calls}) => calls)) === '[[57],[57],[57,61]]', 'exactly the commands that were shown');
     says('Nothing was deleted, and no time was added.');
     check(asks('delete').length === 0 && button('Delete server').disabled && !q('#m16-delete').checked, 'the deletion has its own tick');
     check(!seen().includes('has no result'), 'nothing is open any more');
+    // One more command is lost later: the new choice takes the place of the one that stands, and says so.
+    const later = waits(61);
+    later.extension.standing_calls = [{call: 57, kind: 'exec'}];
+    for (const [machine, text] of [[running(), 'That command is not open any more.'], [{error: 'lost'}, 'We do not know yet if your choice was saved.']]) {
+      await openServer(running(later));
+      await start();
+      says('You went on earlier without command 57. This choice replaces that one.');
+      // The answer is lost. Only what the next read shows is said.
+      world.answers = {settle_commands: () => { world.machine = machine; return {error: 'lost'}; }};
+      q('[id^=m16-open]').click();
+      await press('Go on without its result');
+      says(text);
+      check(!seen().includes('Nothing was changed'), 'the choice may be saved');
+    }
   },
   // Deleting: one approval, a lost answer, a request that never arrived, and a server that never proved itself.
   async rentalDelete({q, open, tap, expect, check, asks, says, press, later, world, running, owned, openServer, serve, report, send, endpoint, visible, shot}) {
