@@ -3,6 +3,7 @@
 // restore on a second phone, more time there, and the deletion from the first one.
 // check-provisiond-journey.mjs walks it in the lab, check-provisiond-real.mjs at a real provider.
 import {spawn} from 'node:child_process';
+import {lookup} from 'node:dns/promises';
 import {createInterface} from 'node:readline';
 import {readFile, writeFile} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
@@ -16,9 +17,10 @@ const gone = /This server is gone/;
 const wallet = '[href^="lightning:"]', link = `[...document.querySelectorAll('${wallet}')].find(node => node.checkVisibility())?.href`;
 // `world`: who pays, where the server comes from, and how long each part may take.
 // `ordered`: the order was pressed, so there may be a server that costs money.
+// `direct`: the browser's rule for the provider's public name, when the page reaches it itself and not through the front.
 // `halt`: ends the way from outside, when the script is stopped by hand or a browser ends.
 // `stopped`: the way has ended from outside. Its steps may still run beside the cleanup, and approve and pay nothing more.
-let world, front, relay, relayUrl, halt, stopped = false, ordered = false, step = 'start';
+let world, direct = '', front, relay, relayUrl, server, halt, stopped = false, ordered = false, step = 'start';
 const halted = new Promise((_, fail) => { halt = error => { stopped = true; fail(error); }; });
 const goesOn = () => expect(!stopped, 'the way has ended: nothing more is approved or paid');
 halted.catch(() => {});
@@ -49,6 +51,13 @@ async function startRelay(client, target, address) {
       if (heard) { relayUrl = `wss://${heard[1]}/`; done(); }
     });
   });
+}
+
+// The operator of the relay adds the entry that the page shows for the ordered server.
+async function letIn(phone) {
+  const entry = await read(phone, '#m13-relay-entry'), target = /"([^"]+:22)"/.exec(entry)[1];
+  expect(!server || server.target === target, 'the entry names another address');
+  await startRelay(/pubkey = "([0-9a-f]{64})"/.exec(entry)[1], target, server?.address ?? target);
 }
 
 const need = async (phone, what, seconds = 40) => {
@@ -121,12 +130,21 @@ async function openBalance(phone, invitation) {
   await pay(phone);
   return recovery;
 }
+// A balance that was paid into earlier, opened in a new vault with its recovery code.
+async function openKept(phone, recovery) {
+  await phone.tap('#m2-new');
+  await press(phone, 'Provider settings & purchase history');
+  await press(phone, 'Open a balance you already have');
+  await fill(phone, '#m16-old-code', recovery);
+  await phone.tap('Open balance');
+  await need(phone, /Balance at [^\n]+: [\d,]+ sats/);
+}
 
 // The server, and the relay that reaches it: with a pass bought here, or the person's own.
 async function choose(phone) {
   // A provider shows what it sells only after the first payment.
   const card = `[data-rental-card^='["${world.offer}",']`;
-  if (!await phone.wait(card, 40)) throw Error(`${world.offer} is not for sale now. Nothing was ordered; the first payment stays in the balance.`);
+  if (!await phone.wait(card, 40)) throw Error(`${world.offer} is not for sale now. Nothing was ordered; the money stays in the balance.`);
   await phone.tap(card);
   await phone.tap('Continue');
   await need(phone, '#tau-pass-mode');
@@ -144,9 +162,16 @@ async function order(phone) {
   await phone.fill('#m16-machine', machine);
   for (const box of ['#m16-approve-charge', '#m16-approve-access']) await phone.tap(box);
   await limitOn(phone);
+  let last = '#m16-order-button';
+  if (world.balance) {
+    // The page first reminds of the code that opened this balance. The press after that orders.
+    await phone.tap(last);
+    last = 'I have it. Go on';
+    await need(phone, last);
+  }
   goesOn();
   ordered = true;
-  await phone.tap('#m16-order-button');
+  await phone.tap(last);
   await payIfAsked(phone, /Your server is on its way/);
 }
 
@@ -193,9 +218,16 @@ async function confirmDelete(phone) {
   await need(phone, gone, 1);
 }
 
+// The provider's name is looked up once, before anything is bought: no later lookup can fail then.
+async function ruleFor(name) {
+  for (let turn = 1; turn <= 5; turn++) {
+    try { return `MAP ${name} ${(await lookup(name, {family: 4})).address}, `; } catch { await delay(5_000); }
+  }
+  throw Error('the name of the provider was not found. Nothing was ordered.');
+}
 async function newPhone(name) {
-  // Every name but this machine's is unknown to the browser.
-  const phone = await openPhone(join(run, name), ['--no-sandbox', '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', `--ignore-certificate-errors-spki-list=${front.certificatePin}`]);
+  // Every other name than this machine's is unknown to the browser.
+  const phone = await openPhone(join(run, name), ['--no-sandbox', '--no-proxy-server', `--host-resolver-rules=${direct}MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`, `--ignore-certificate-errors-spki-list=${front.certificatePin}`]);
   phone.ended = new Promise((_, fail) => phone.chrome.once('exit', () => fail(Error('the browser ended'))));
   phone.ended.catch(halt);
   phones.push(phone);
@@ -232,8 +264,12 @@ async function goneOrDeleted(phone, origin, recovery) {
       // The order goes out after its payment, and only from this page. A payment may just be arriving.
       if (await staysOn(phone, async () => await phone.wait(wallet, 5) || phone.wait(/This invoice has expired/, 5))) return 'the order was not paid, so there is no server. Do not pay its invoice now.';
       if (await refused(phone)) return noOrder;
-      // The first contact goes on by itself here. A server that never proved itself is offered for deletion when its time is over.
-      await waitFor(async () => await phone.screen() !== screen || await phone.wait('Delete this server', 1), 'the page offers no deletion', world.patience.company);
+      // The first contact goes on by itself here, once the relay lets this phone in. A server that never proved itself is offered for deletion when its time is over.
+      let added = Boolean(world.sellPasses);
+      await waitFor(async () => {
+        if (!added && await phone.wait('#m13-copy-relay-entry', 1)) { added = true; await letIn(phone); }
+        return await phone.screen() !== screen || phone.wait('Delete this server', 1);
+      }, 'the page offers no deletion', world.patience.company);
       if (await phone.screen() !== screen) continue;
       await phone.tap('Delete this server');
       await confirmDelete(phone);
@@ -270,15 +306,17 @@ async function lastWord(origin, recovery) {
 
 export async function journey(given) {
   world = given;
+  const extensions = world.extensions ?? 2;
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => halt(Error('stopped by hand')));
   // An error that nobody waits for ends the way too, and never the cleanup after it.
   process.on('uncaughtException', error => { console.error(hide(error.stack ?? error)); halt(error); });
   let recovery, origin;
   const steps = async () => {
-    front = await startFront(undefined, world.api, world.asReal);
+    if (world.api.startsWith('https:')) direct = await ruleFor(new URL(world.api).hostname);
+    front = await startFront(undefined, direct ? undefined : world.api, world.asReal);
     origin = await startApp({'/': await readFile('dist/served/index.html', 'utf8'), '/poc-defaults.json': JSON.stringify({
       provider_origin: 'https://127.0.0.1:1', relay_url: 'wss://127.0.0.1:1/', chat_endpoint: 'https://127.0.0.1:1/v1/chat/completions', model: 'none', topup_sat: 1000,
-      provisiond_origin: front.origin, provisiond_name: 'Lab Cloud', provisiond_terms: front.origin + '/terms', provisiond_contact: 'help@lab.example', provisiond_account: world.account})},
+      provisiond_origin: direct ? world.api : front.origin, provisiond_name: 'Lab Cloud', provisiond_terms: front.origin + '/terms', provisiond_contact: 'help@lab.example', provisiond_account: world.account})},
     {cert: await readFile(front.certFile), key: await readFile(front.keyFile)});
     await world.start?.();
     goesOn();
@@ -286,15 +324,14 @@ export async function journey(given) {
     else await startRelay('79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798', '198.51.100.1:22', '127.0.0.1:9');
     const first = await newPhone('first');
     const words = await walk('a new vault, with its 12 words checked', () => newVault(first, origin));
-    recovery = await walk('the invitation, the recovery code and the first payment', async () => openBalance(first, await world.invitation()));
+    if (world.balance) await walk('a balance that was there, opened with its recovery code', async () => openKept(first, recovery = await world.balance()));
+    else recovery = await walk('the invitation, the recovery code and the first payment', async () => openBalance(first, await world.invitation()));
     await walk(world.sellPasses ? 'the server chosen, and a relay pass bought for it' : 'the server chosen, with a relay of one’s own', () => choose(first));
     await walk('the order and its payment', () => order(first));
-    const server = await world.server?.(walk);
+    server = await world.server?.(walk);
     if (!world.sellPasses) await walk('the relay entry of “Secure connection”, with this server’s address', async () => {
       await need(first, '#m13-copy-relay-entry', world.patience.company);
-      const entry = await read(first, '#m13-relay-entry'), target = /"([^"]+:22)"/.exec(entry)[1];
-      expect(!server || server.target === target, 'the entry names another address');
-      await startRelay(/pubkey = "([0-9a-f]{64})"/.exec(entry)[1], target, server?.address ?? target);
+      await letIn(first);
     });
     await walk('the first contact, and the server saved', () => need(first, '[data-guided-consent]', world.patience.company));
     await walk('a restore point on the server', async () => {
@@ -310,7 +347,7 @@ export async function journey(given) {
       await press(first, '#m4-open-server');
       await need(first, /Latest check · Delivered/);
     });
-    await walk('more time on the first phone', async () => {
+    if (extensions > 0) await walk('more time on the first phone', async () => {
       await addTime(first);
       // The time is now paid for longer than the pass lasts.
       if (world.sellPasses) await need(first, /Your relay pass lasts until/);
@@ -338,7 +375,7 @@ export async function journey(given) {
       await press(second, machine);
       await need(second, 'Add time');
     });
-    if (world.extensions !== 1) await walk('more time on the second phone', () => addTime(second));
+    if (extensions > 1) await walk('more time on the second phone', () => addTime(second));
     await walk('the first phone is shut out, and opens the balance again with the recovery code', async () => {
       await press(first, machine);
       await need(first, /This browser can no longer open your balance/);
