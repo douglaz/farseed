@@ -609,7 +609,7 @@ export const rentalScenarios = {
     // The browser brings the page back from its cache, which locks the vault on every screen.
     window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}));
     await settled();
-    check(posted().filter(item => item?.retire_runtime).length === 1 && block.parentElement === home, 'the vault locks beside the entry, and the block is back');
+    check(posted().filter(item => item?.request?.retire_runtime).length === 1 && block.parentElement === home, 'the vault locks beside the entry, and the block is back');
   },
   // The balance still names the payment of the order. The first payment request for more time follows the approval by itself, once.
   async rentalMoreTime({open, check, asks, says, seen, press, world, owned, running, openServer, invoice, later}) {
@@ -675,6 +675,17 @@ export const rentalScenarios = {
     await serve();
     says('At most 11,000 sats.');
     check(!seen().includes(line), 'the price stands beside what holds now');
+    // It ends while the balance is on its way, and that answer ends the question.
+    send(report(owned(session)));
+    await openServer(running(brief));
+    world.answers = {read: () => undefined};
+    await press('Add time');
+    await end();
+    await serve();
+    world.answers = undefined;
+    message({provisiond: {request: posted().map(item => item.request?.provisiond).filter(item => item?.ask.action === 'read').at(-1).request, phase: 'closed'}});
+    await serve();
+    check(!/Asking the provider/.test(q('#m16-job').innerText), `the page stands still: ${seen()}`);
     await openServer(running());
     q('#m16-server summary').click();
     await press('Delete server');

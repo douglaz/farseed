@@ -134,7 +134,11 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   async function open(job, more) {
     const at = enter(here.machine, job, more);
     workspace.showRented(at.machine, 'rented-server');
-    if (job === 'time') return askPrice(at);
+    if (job === 'time') {
+      await askPrice(at);
+      // A session ended meanwhile, and took its modes with it.
+      return still(at) && at.renew === true ? read(at) : undefined;
+    }
     // Both approvals name the modes that stand, and those change with the sessions of the server.
     await read(at);
   }
@@ -161,8 +165,6 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     if (answer.phase === 'extension_price_accepted') await read(at);
     at.price = Number.isSafeInteger(answer.price_sats) ? {total: answer.price_sats + settings().headroom, balance: balance.available_sats,
       ...(restored && {until: view.machine.runway_until, read: view.machine_read_at_ms})} : {answer};
-    // A session ended meanwhile, and took its modes with it.
-    if (at.renew) await read(at);
   }
   // `approval`: as it stood on the screen when it was pressed.
   async function approve(at, approval) {
