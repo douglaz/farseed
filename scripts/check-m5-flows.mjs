@@ -2946,6 +2946,35 @@ const touches = {
   orderTouch: [kit => { kit.openReview(); for (const box of ['charge', 'access']) kit.q('#tau-provider-approve-' + box).checked = true; },
     ['#tau-provider-machine'], '#tau-provider-order', "postedToWorker.filter(item => (item.request ?? item).provider_request?.action === 'approve').length", 2],
 };
+// A finger that goes up, or down, while the whole-page check hides the page. The check's answer is held back.
+async function touchWhileChecked(browser, page) {
+  const call = (method, params) => browser.call(method, params, page.sessionId);
+  await call('Emulation.setTouchEmulationEnabled', {enabled: true});
+  const hide = "holdCheck = true; document.querySelector('#tau-poc').title = crypto.randomUUID();";
+  const hidden = async () => assert.equal(await page.evaluate("new Promise(done => setTimeout(() => done(document.body.dataset.withheld), 0))"), 'pending', 'the page is hidden');
+  const press = async (label, times, {before = '', between = '', wait = 0}) => {
+    const at = await page.evaluate(`(() => { document.querySelector('#press-me')?.remove(); const b = document.createElement('button');
+      b.id = 'press-me'; b.type = 'button'; b.textContent = 'Press me'; window.presses = 0; b.addEventListener('click', () => presses++);
+      document.querySelector('#tau-poc').prepend(b); b.scrollIntoView({block: 'center'});
+      const r = b.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()`);
+    await page.evaluate("new Promise(done => setTimeout(done, 50))");
+    assert.notEqual(await page.evaluate('document.body.dataset.withheld'), 'pending', `${label}: the page shows first`);
+    if (before) { await page.evaluate(before); await hidden(); }
+    await call('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [at]});
+    if (between) { await page.evaluate(between); await hidden(); }
+    await call('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+    await page.evaluate(`new Promise(done => setTimeout(done, ${100 + wait}))`);
+    const early = before || between ? await page.evaluate('presses') : 0;
+    await page.evaluate('answerChecks()');
+    await page.evaluate("new Promise(done => setTimeout(done, 50))");
+    assert.deepEqual([early, await page.evaluate('presses')], [0, times], label);
+  };
+  await press('a press on a page that shows', 1, {});
+  await press('a press that ends on the hidden page', 1, {between: hide});
+  await press('a press on the hidden page', 0, {before: hide});
+  await press('the button says something else now', 0, {between: `document.querySelector('#press-me').textContent = 'Pay'; ${hide}`});
+  await press('the page stayed hidden too long', 0, {between: hide, wait: 1000});
+}
 async function touchWithKeyboard(browser, page, [, fields, button, count, presses = 1], width, height) {
   const call = (method, params) => browser.call(method, params, page.sessionId);
   const touch = async selector => {
@@ -2977,6 +3006,7 @@ const viewport = /^--viewport=(\d+)x(\d+)$/.exec(process.argv[2] ?? '');
 const sizes = viewport ? {dark: [Number(viewport[1]), Number(viewport[2])], light: [Number(viewport[1]), Number(viewport[2])]}
   : {dark: [390, 844], light: [360, 644]};
 for (const [name, [setup]] of Object.entries(touches)) scenarios[name] = setup;
+scenarios.checkTouch = kit => { kit.send(kit.base()); kit.expect('home', 'a new vault'); };
 Object.assign(scenarios, rentalScenarios);
 const chosen = process.argv.slice(viewport ? 3 : 2);
 for (const name of chosen) assert.ok(scenarios[name], `unknown scenario ${name}; known: ${Object.keys(scenarios).join(', ')}`);
@@ -3030,6 +3060,8 @@ try {
     for (const name of names) {
       const script = `window.pageIssues = [];
 window.postedToWorker = [];
+window.heldChecks = [];
+window.answerChecks = () => { window.holdCheck = false; for (const answer of heldChecks.splice(0)) answer(); };
 addEventListener('securitypolicyviolation', event => pageIssues.push('CSP violation: ' + event.violatedDirective));
 addEventListener('error', event => pageIssues.push('page error: ' + event.message));
 addEventListener('unhandledrejection', event => pageIssues.push('unhandled rejection: ' + (event.reason?.stack ?? event.reason).split('\\n').slice(0, 4).join(' ')));
@@ -3038,7 +3070,8 @@ window.workers = [];
 globalThis.Worker = class { constructor() { workers.push(this); this.heard = []; } postMessage(message) {
   postedToWorker.push(message);
   if (${name !== 'pageAggregate'} && message.request?.page_aggregate) {
-    this.onmessage({data: {page_aggregate: {request: message.request.page_aggregate.request, clean: true}}});
+    const answer = () => this.onmessage({data: {page_aggregate: {request: message.request.page_aggregate.request, clean: true}}});
+    if (window.holdCheck) heldChecks.push(answer); else answer();
   }
 } terminate() {} addEventListener(type, heard) { this.heard.push(heard); } };
 // Chrome's answer to the page's storage request, which a scenario can change.
@@ -3063,6 +3096,7 @@ globalThis.runFlow = async () => { await scenario(kit); return {steps: kit.log.l
         if (shots) await takeShots(page, `${theme}-${width}`, running);
         const result = await running;
         if (touches[name]) await touchWithKeyboard(browser, page, touches[name], width, Math.round(height / 2));
+        if (name === 'checkTouch') await touchWhileChecked(browser, page);
         if (result?.error) failures.push(`${theme} ${name}: ${result.error.split('\n').slice(0, 2).join(' ')}`);
         else if (page.issues.length) failures.push(`${theme} ${name}: ${page.issues.join('; ')}`);
         else {

@@ -768,6 +768,29 @@ const render = (store, forceRender = false) => {
 // The worker checks each publication before release. Check the assembled page as well,
 // since a held value can span adjacent text or attributes.
 let aggregateChecked, aggregateRequest;
+// A press that ends while the check hides the page reaches no control. The control under the finger
+// gets it when the page shows again: within a second, and only if it still says the same. A press that
+// begins on the hidden page is not kept: the person does not see what is under the finger.
+let pressed, missed;
+addEventListener('pointerdown', ({clientX, clientY}) => {
+  // On the hidden page this finds nothing.
+  const node = document.elementFromPoint(clientX, clientY)?.closest('button, a, summary, label, input[type="checkbox"], input[type="radio"]');
+  pressed = node?.closest(protectedContent) && {node, words: node.textContent};
+  missed = undefined;
+}, true);
+addEventListener('click', ({isTrusted, target, clientX, clientY}) => {
+  if (!isTrusted) return;
+  const press = pressed;
+  pressed = undefined;
+  if (!press || document.body.dataset.withheld !== 'pending' || press.node.contains(target)) return;
+  const {left, right, top, bottom} = press.node.getBoundingClientRect();
+  if (clientX >= left && clientX <= right && clientY >= top && clientY <= bottom) missed = {...press, until: Date.now() + 1000};
+}, true);
+const giveMissedPress = () => {
+  const press = missed;
+  missed = undefined;
+  if (press?.node.isConnected && press.node.textContent === press.words && Date.now() <= press.until) queueMicrotask(() => press.node.click());
+};
 const showAggregateState = state => {
   const {activeElement, body} = document;
   // Visibility changes can blur the active control before the worker answers.
@@ -782,12 +805,14 @@ const showAggregateState = state => {
     if (!state && saved?.node.isConnected && document.activeElement === body) {
       focusReport(saved.node, saved.selection);
     }
+    if (state) missed = undefined;
+    else giveMissedPress();
   }
   const notice = document.getElementById('m14-withheld');
   if (notice) notice.hidden = state !== 'aggregate';
 };
 const resetPageAggregate = () => {
-  aggregateChecked = aggregateRequest = aggregateFocus = undefined;
+  aggregateChecked = aggregateRequest = aggregateFocus = missed = undefined;
   showAggregateState(undefined);
 };
 const pageAggregate = () => {
