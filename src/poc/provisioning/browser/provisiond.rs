@@ -9,7 +9,7 @@ use crate::store::provisiond::{
 thread_local! {
     static REQUEST: RefCell<std::rc::Weak<Pending>> = const { RefCell::new(std::rc::Weak::new()) };
     static LATE_REPLIES: RefCell<Vec<LateReply>> = const { RefCell::new(Vec::new()) };
-    static ENROLLMENT: RefCell<Option<Enrollment>> = const { RefCell::new(None) };
+    static ENROLLMENT: RefCell<Option<Rc<Enrollment>>> = const { RefCell::new(None) };
 }
 
 struct LateReply {
@@ -359,7 +359,7 @@ pub async fn provisiond_request(origin: String, request: String) -> Result<Strin
                         return Err(REFUSED.into());
                     }
                     let view = json!({"enrollment_id":enrollment.id()});
-                    ENROLLMENT.with_borrow_mut(|saved| *saved = Some(enrollment));
+                    ENROLLMENT.with_borrow_mut(|saved| *saved = Some(Rc::new(enrollment)));
                     view
                 }
                 Err(error) if matches!(error.as_str(), INVITATION_REFUSED | ENROLMENT_UNKNOWN) => {
@@ -373,6 +373,7 @@ pub async fn provisiond_request(origin: String, request: String) -> Result<Strin
                 let enrollment = pending
                     .as_mut()
                     .filter(|enrollment| enrollment.for_request(&origin, &enrollment_id))
+                    .and_then(Rc::get_mut)
                     .ok_or(REFUSED)?;
                 let recovery = enrollment.show_recovery().ok_or(REFUSED)?;
                 serde_json::to_string(&EnrolmentReply {
@@ -481,20 +482,14 @@ pub async fn provisiond_request(origin: String, request: String) -> Result<Strin
                 let Read::Offers { provider } = request else {
                     return Err(REFUSED.into());
                 };
-                let pending = ENROLLMENT.with_borrow_mut(Option::take).ok_or(REFUSED)?;
-                let result = if pending.for_request(&origin, &id) {
-                    store
-                        .provisiond_pending_offers(&mut api, &pending, provider, now_ms)
-                        .await
-                } else {
-                    Err(REFUSED.into())
-                };
-                api.0.check()?;
-                if !VISIBLE.get() {
-                    return Err(REFUSED.into());
-                }
-                ENROLLMENT.with_borrow_mut(|saved| *saved = Some(pending));
-                result?
+                // The account stays where it is: hiding the page ends this read, not the account.
+                let pending = ENROLLMENT
+                    .with_borrow(Option::clone)
+                    .filter(|pending| pending.for_request(&origin, &id))
+                    .ok_or(REFUSED)?;
+                store
+                    .provisiond_pending_offers(&mut api, &pending, provider, now_ms)
+                    .await?
             } else {
                 store
                     .provisiond_read_at(&mut api, &origin, request, now_ms)
@@ -531,7 +526,7 @@ pub async fn provisiond_request(origin: String, request: String) -> Result<Strin
                 .provisiond_advance_named(
                     &mut api,
                     &mut CertificateIntroduction,
-                    (&origin, machine.as_deref(), relay),
+                    (&origin, machine.as_deref(), relay.as_ref()),
                     retry_sold_out,
                     another_deposit,
                     js_sys::Date::now() as u64,

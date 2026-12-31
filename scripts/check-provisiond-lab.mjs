@@ -191,7 +191,7 @@ async function browserTransport() {
   const cert = await readFile(certFile);
   const spki = new X509Certificate(cert).publicKey.export({type:'spki',format:'der'});
   const certificatePin = createHash('sha256').update(spki).digest('base64');
-  const routed = {counts:new Map(), responses:new Map(), drop:null, dropBefore:null, redirect:false, redirected:0, authorization:null, beforeCreate:null};
+  const routed = {counts:new Map(), responses:new Map(), drop:null, dropBefore:null, redirect:false, redirected:0, authorization:null, beforeCreate:null, held:null};
   const gateway = createTlsServer({cert,key:await readFile(keyFile)}, async (incoming, outgoing) => {
     const target = new URL(incoming.url, customer);
     if (target.origin !== customer || !target.pathname.startsWith('/v1/')) {
@@ -214,6 +214,10 @@ async function browserTransport() {
       routed.dropBefore = null;
       routed.responses.delete(name);
       outgoing.destroy();
+      return;
+    }
+    if (routed.held === name) {
+      routed.held = null;
       return;
     }
     const depositReply = name === 'POST /v1/deposits' ? routed.depositReply : null;
@@ -288,6 +292,7 @@ async function browserTransport() {
   const call = (method, args) => page.evaluate(`labDriver[${JSON.stringify(method)}](...${JSON.stringify(args)})`);
   await call('open', [true]);
   return {routed, ask:request => call('ask',[request]), reopen:() => call('open',[false]),
+    show:visible => call('show',[visible]),
     recordCount:() => call('recordCount',[])};
 }
 
@@ -341,6 +346,9 @@ function installDriver(origin) {
       }
       return true;
     },
+    show(visible) {
+      send({lifecycle: visible ? 'visible' : 'hidden'});
+    },
     async recordCount() {
       const root = await navigator.storage.getDirectory();
       const vault = await root.getDirectoryHandle('tau-web-store');
@@ -363,7 +371,7 @@ try {
   record('Provider lab ready on loopback');
   current = 'served worker';
   const harness = await browserTransport();
-  const {ask, routed, reopen, recordCount} = harness;
+  const {ask, routed, reopen, recordCount, show} = harness;
   const read = (read, fields = {}, enrollment_id) => ask({action:'read',request:{read,...fields},enrollment_id});
   current = 'first recovery refusal';
   const wrong = await ask({action:'restore',recovery:'pvd_r_' + 'f'.repeat(64)});
@@ -394,6 +402,14 @@ try {
   expect(enrollment_id && enrollment_id !== first.enrollment_id, 'unused invitation did not enrol again');
   const pending = await read('offers',{provider:'hetzner'},enrollment_id);
   expect(pending.phase === 'not_activated', 'unpaid offers did not report activation');
+  const offersRoute = 'GET /v1/providers/hetzner/offers', readsBefore = routed.counts.get(offersRoute);
+  routed.held = offersRoute;
+  void read('offers',{provider:'hetzner'},enrollment_id).catch(() => {});
+  await waitFor(() => routed.counts.get(offersRoute) > readsBefore, 'the held read did not reach the provider');
+  await show(false);
+  await show(true);
+  expect((await ask({action:'status'})).enrollment_id === enrollment_id, 'hiding the page during a read lost the new balance');
+  expect((await read('offers',{provider:'hetzner'},enrollment_id)).phase === 'not_activated', 'the new balance could not read offers after a hide');
   const saved = await ask({action:'show_recovery',enrollment_id});
   expect(saved.recovery?.startsWith('pvd_r_'), 'one-time recovery display unavailable');
   expect((await ask({action:'show_recovery',enrollment_id})).error, 'recovery displayed twice');

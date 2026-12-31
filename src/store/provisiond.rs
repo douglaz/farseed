@@ -478,7 +478,7 @@ impl Enrollment {
     }
 
     pub(crate) fn take_confirmed(
-        pending: &mut Option<Self>,
+        pending: &mut Option<Rc<Self>>,
         origin: &str,
         id: &str,
     ) -> Result<Self, String> {
@@ -488,7 +488,10 @@ impl Enrollment {
         {
             return Err(REFUSED.into());
         }
-        pending.take().ok_or_else(|| REFUSED.into())
+        pending
+            .take()
+            .and_then(Rc::into_inner)
+            .ok_or_else(|| REFUSED.into())
     }
 
     pub(crate) fn for_request(&self, origin: &str, id: &str) -> bool {

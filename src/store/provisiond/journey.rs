@@ -42,6 +42,14 @@ pub(crate) struct Plan {
     approved_deposit_sats: Option<u64>,
 }
 
+impl Plan {
+    /// Whether a replacement pass at `relay` would take this rental's relay away. Over a relay set
+    /// by hand every replacement does, because it changes the vault's relay key.
+    fn cut_off_by(&self, relay: &str) -> bool {
+        self.profile != "paid-v2" || self.approval.relay != relay
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Journey {
@@ -151,13 +159,13 @@ struct PreviousOrder {
     approved_at: u64,
 }
 
-/// What the paid relay has just confirmed: a free place on the active pass, or this server's
-/// address on it.
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+/// What the paid relay has just confirmed for one pass, named by its public key: a free place on
+/// it, or this server's address.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RelayStep {
-    Checked,
-    Registered,
+    Checked(String),
+    Registered(String),
 }
 
 #[allow(async_fn_in_trait)]
@@ -1362,25 +1370,18 @@ impl<S: Storage> Store<S> {
         self.hold_to(&machine, self.pins.clone());
     }
 
-    /// Whether a server is ordered, or may be, that is not saved yet and that a pass at `relay`
-    /// could not reach. A renewal at the present relay is always open, and so is a move to the
-    /// relay that such a server needs.
+    /// Whether a new pass at `relay` would cut off a server that is ordered, or may be, and that
+    /// is not saved yet.
     pub(in crate::store) fn provisiond_needs_other_relay(&self, relay: &str) -> bool {
-        if self
-            .active_paid_pass()
-            .is_some_and(|pass| pass.relay_locator.url == relay)
-        {
-            return false;
-        }
-        let mut needed = self
-            .provisiond_purchases
+        self.provisiond_purchases
             .values()
             .chain(self.provisiond_owned.values())
-            .filter(|p| {
+            .any(|p| {
                 p.gone.is_none()
                     && p.failed.is_none()
                     && !p.disposed
                     && !self.poc_targets.contains_key(&p.plan.approval.machine)
+                    && p.plan.cut_off_by(relay)
                     && (p.vendor_machine.is_some()
                         || p.late_machine.is_some()
                         || self.accepted_create(&p.plan).is_some()
@@ -1389,9 +1390,28 @@ impl<S: Storage> Store<S> {
                             .get(&p.plan.create_key)
                             .is_some_and(order_unresolved))
             })
-            .map(|p| p.plan.approval.relay.as_str())
-            .peekable();
-        needed.peek().is_some() && needed.all(|needed| needed != relay)
+    }
+
+    /// Asked directly before a payment request and before the order: what keeps the vault's relay
+    /// pass from reaching this server.
+    fn relay_hold(&self, plan: &Plan, confirmed: Option<&RelayStep>) -> Option<Value> {
+        if self
+            .pending_paid_pass()
+            .is_some_and(|pending| plan.cut_off_by(&pending.pass.relay_locator.url))
+        {
+            return Some(json!({"phase":"relay_replacement_open"}));
+        }
+        if plan.profile != "paid-v2" {
+            return None;
+        }
+        let Some(pass) = self
+            .active_paid_pass()
+            .filter(|pass| pass.relay_locator.url == plan.approval.relay)
+        else {
+            return Some(json!({"phase":"relay_changed"}));
+        };
+        (confirmed != Some(&RelayStep::Checked(pass.public_key.clone())))
+            .then(|| json!({"phase":"relay_check","pass":pass.public_key}))
     }
 
     /// Whether the provider has deleted this saved server.
@@ -1460,10 +1480,13 @@ impl<S: Storage> Store<S> {
         another_deposit: bool,
         now_ms: u64,
     ) -> Result<Value, String> {
+        let checked = self
+            .active_paid_pass()
+            .map(|pass| RelayStep::Checked(pass.public_key.clone()));
         self.provisiond_advance_named(
             api,
             intro,
-            (origin, None, Some(RelayStep::Checked)),
+            (origin, None, checked.as_ref()),
             retry_sold_out,
             another_deposit,
             now_ms,
@@ -1475,7 +1498,7 @@ impl<S: Storage> Store<S> {
         &mut self,
         api: &mut impl Transport,
         intro: &mut impl Introduction<S>,
-        named: (&str, Option<&str>, Option<RelayStep>),
+        named: (&str, Option<&str>, Option<&RelayStep>),
         retry_sold_out: bool,
         another_deposit: bool,
         now_ms: u64,
@@ -1484,11 +1507,12 @@ impl<S: Storage> Store<S> {
             .advance_purchase(api, intro, named, retry_sold_out, another_deposit, now_ms)
             .await?;
         // The first contact has a time limit, so it waits until the relay lets it through.
-        if view["phase"] == "first_contact"
-            && view["endpoint"]["profile"] == "paid-v2"
-            && named.2 != Some(RelayStep::Registered)
-        {
-            view["phase"] = json!("relay_registration");
+        if view["phase"] == "first_contact" && view["endpoint"]["profile"] == "paid-v2" {
+            let pass = self.active_paid_pass().map(|pass| pass.public_key.clone());
+            if pass.is_none() || named.2 != pass.clone().map(RelayStep::Registered).as_ref() {
+                view["phase"] = json!("relay_registration");
+                view["pass"] = json!(pass);
+            }
         }
         Ok(view)
     }
@@ -1497,7 +1521,7 @@ impl<S: Storage> Store<S> {
         &mut self,
         api: &mut impl Transport,
         intro: &mut impl Introduction<S>,
-        (origin, machine, relay): (&str, Option<&str>, Option<RelayStep>),
+        (origin, machine, relay): (&str, Option<&str>, Option<&RelayStep>),
         retry_sold_out: bool,
         another_deposit: bool,
         now_ms: u64,
@@ -1554,74 +1578,6 @@ impl<S: Storage> Store<S> {
             return Ok(paused);
         }
         let a = &plan.approval;
-        // Nothing is paid or ordered for a server the vault's relay pass can no longer reach.
-        if plan.profile == "paid-v2"
-            && self
-                .active_paid_pass()
-                .is_none_or(|pass| pass.relay_locator.url != a.relay)
-        {
-            return Ok(json!({"phase":"relay_changed"}));
-        }
-        // Nor while the pass is on its way to another relay.
-        if plan.profile == "paid-v2"
-            && self
-                .pending_paid_pass()
-                .is_some_and(|pending| pending.pass.relay_locator.url != a.relay)
-        {
-            return Ok(json!({"phase":"relay_replacement_open"}));
-        }
-        if plan.profile == "paid-v2" && relay != Some(RelayStep::Checked) {
-            return Ok(json!({"phase":"relay_check"}));
-        }
-        if !self.provisiond_attempts.contains_key(key)
-            && let Some(view) = self
-                .fund_purchase(api, plan, another_deposit, now_ms)
-                .await?
-        {
-            return Ok(view);
-        }
-        // Also before a retry: the terms may have changed since the refusal.
-        let provider = a.offer["provider_account"].as_str().ok_or(REFUSED)?.into();
-        let offers = self
-            .provisiond_read(api, origin, Read::Offers { provider })
-            .await?;
-        if let Some(view) = offer_change(&a.offer, &offers) {
-            if let Some(phase) = OfferPause::from_view(&view)
-                && p.offer_pause
-                    != Some((
-                        phase,
-                        self.provisiond_attempts
-                            .get(key)
-                            .map_or(0, |a| a.transmission),
-                    ))
-            {
-                self.commit_journey(Journey::OfferPaused {
-                    origin: origin.into(),
-                    key: key.clone(),
-                    phase,
-                })
-                .await?;
-            }
-            return Ok(view);
-        }
-        let key_material = self.poc_identity_public_keys(&a.machine, &plan.identity)?;
-        let public_key = key_material["authorized_keys"].as_str().ok_or(REFUSED)?;
-        let boot = intro.boot_data(self, &a.machine).await?;
-        if boot.len() > 32 * 1024 || boot.contains('\0') {
-            return Err(REFUSED.into());
-        }
-        // Keep the public body as the canonical order recipe. Serialize the protected first-boot
-        // bytes separately so no unzeroized Value ever holds them.
-        let public_body = json!({"provider_account":a.offer["provider_account"],"offer":a.offer["id"],
-            "region":a.region,"hostname":order_hostname(plan),"image":a.offer["image"],"labels":{},"provider_options":{},
-            "ssh_public_keys":[public_key],"runway_seconds":a.runway_seconds,
-            "max_commitment_sats":a.max_commitment_sats,"acknowledge_purchase":a.acknowledge_purchase}).to_string();
-        let boot_json = Zeroizing::new(serde_json::to_string(&boot.as_str()).map_err(|_| REFUSED)?);
-        let body = Zeroizing::new(format!(
-            r#"{},"user_data":{}}}"#,
-            public_body.strip_suffix('}').ok_or(REFUSED)?,
-            *boot_json
-        ));
         for old in &p.earlier {
             let scan = async {
                 let operation = self.create_operation(api, &old.plan).await?;
@@ -1651,6 +1607,62 @@ impl<S: Storage> Store<S> {
                     .await;
             }
         }
+        if !self.provisiond_attempts.contains_key(key) {
+            if let Some(hold) = self.relay_hold(plan, relay) {
+                return Ok(hold);
+            }
+            if let Some(view) = self
+                .fund_purchase(api, plan, another_deposit, now_ms)
+                .await?
+            {
+                return Ok(view);
+            }
+        }
+        // Also before a retry: the terms may have changed since the refusal.
+        let provider = a.offer["provider_account"].as_str().ok_or(REFUSED)?.into();
+        let offers = self
+            .provisiond_read(api, origin, Read::Offers { provider })
+            .await?;
+        if let Some(view) = offer_change(&a.offer, &offers) {
+            if let Some(phase) = OfferPause::from_view(&view)
+                && p.offer_pause
+                    != Some((
+                        phase,
+                        self.provisiond_attempts
+                            .get(key)
+                            .map_or(0, |a| a.transmission),
+                    ))
+            {
+                self.commit_journey(Journey::OfferPaused {
+                    origin: origin.into(),
+                    key: key.clone(),
+                    phase,
+                })
+                .await?;
+            }
+            return Ok(view);
+        }
+        if let Some(hold) = self.relay_hold(plan, relay) {
+            return Ok(hold);
+        }
+        let key_material = self.poc_identity_public_keys(&a.machine, &plan.identity)?;
+        let public_key = key_material["authorized_keys"].as_str().ok_or(REFUSED)?;
+        let boot = intro.boot_data(self, &a.machine).await?;
+        if boot.len() > 32 * 1024 || boot.contains('\0') {
+            return Err(REFUSED.into());
+        }
+        // Keep the public body as the canonical order recipe. Serialize the protected first-boot
+        // bytes separately so no unzeroized Value ever holds them.
+        let public_body = json!({"provider_account":a.offer["provider_account"],"offer":a.offer["id"],
+            "region":a.region,"hostname":order_hostname(plan),"image":a.offer["image"],"labels":{},"provider_options":{},
+            "ssh_public_keys":[public_key],"runway_seconds":a.runway_seconds,
+            "max_commitment_sats":a.max_commitment_sats,"acknowledge_purchase":a.acknowledge_purchase}).to_string();
+        let boot_json = Zeroizing::new(serde_json::to_string(&boot.as_str()).map_err(|_| REFUSED)?);
+        let body = Zeroizing::new(format!(
+            r#"{},"user_data":{}}}"#,
+            public_body.strip_suffix('}').ok_or(REFUSED)?,
+            *boot_json
+        ));
         self.provisiond_write(
             api,
             Write {

@@ -152,7 +152,7 @@ fn provisiond_enrollment_keeps_only_confirmed_spending_custody() {
     let mut successor =
         block_on(store.provisiond_enrol(&mut api, ORIGIN, "invitation", false)).unwrap();
     successor.show_recovery().unwrap();
-    let mut pending_slot = Some(successor);
+    let mut pending_slot = Some(std::rc::Rc::new(successor));
     assert!(Enrollment::take_confirmed(&mut pending_slot, ORIGIN, &stale).is_err());
     assert!(pending_slot.is_some());
     let current_id = pending_slot.as_ref().unwrap().id().to_owned();
@@ -1195,8 +1195,6 @@ fn provisiond_late_disposed_order_prevents_a_second_create() {
     approve(&mut store, &mut api, "machine-a");
 
     let mut store = reopen(&store);
-    balance(&mut api, 800);
-    api.reply(200, json!({"offers":[offer()]}));
     api.reply(
         200,
         json!({"operations":[operation(&original, "running")],"next_cursor":null}),
@@ -2470,7 +2468,17 @@ fn paid_order() -> (Store<MemoryStorage>, Script) {
     (store, api)
 }
 
+/// Advances with the relay's word for the present pass.
 fn advance_with(
+    store: &mut Store<MemoryStorage>,
+    api: &mut Script,
+    word: Option<fn(String) -> super::journey::RelayStep>,
+) -> Value {
+    let key = store.active_paid_pass().unwrap().public_key.clone();
+    advance_word(store, api, word.map(|word| word(key)))
+}
+
+fn advance_word(
     store: &mut Store<MemoryStorage>,
     api: &mut Script,
     relay: Option<super::journey::RelayStep>,
@@ -2478,7 +2486,7 @@ fn advance_with(
     block_on(store.provisiond_advance_named(
         api,
         &mut super::journey::CertificateIntroduction,
-        (ORIGIN, None, relay),
+        (ORIGIN, None, relay.as_ref()),
         false,
         false,
         1000,
@@ -2493,11 +2501,19 @@ fn provisiond_paid_relay_comes_before_the_order_and_the_first_contact() {
     let (mut store, mut api) = paid_order();
     assert!(store.paid_handover_target("machine-a").is_err());
 
-    // Without a fresh word from the relay, or while the pass moves, nothing is paid or ordered.
+    // Without a fresh word from the relay for this pass, or while the pass moves, nothing is paid
+    // or ordered.
     let mut moved = reopen(&store);
     let before = api.requests.len();
+    let first = store.active_paid_pass().unwrap().public_key.clone();
     assert_eq!(
-        advance_with(&mut moved, &mut api, None)["phase"],
+        advance_with(&mut moved, &mut api, None),
+        json!({"phase":"relay_check","pass":first})
+    );
+    stage_relay(&mut moved, old).unwrap();
+    switch_relay(&mut moved, old).unwrap();
+    assert_eq!(
+        advance_word(&mut moved, &mut api, Some(Checked(first.clone())))["phase"],
         "relay_check"
     );
     stage_relay(&mut moved, new).unwrap();
@@ -2513,11 +2529,20 @@ fn provisiond_paid_relay_comes_before_the_order_and_the_first_contact() {
     assert_eq!(api.requests.len(), before);
 
     let endpoint = order_to_endpoint(&mut store, &mut api);
-    for (relay, phase) in [
+    let mut renewed = reopen(&store);
+    stage_relay(&mut renewed, old).unwrap();
+    switch_relay(&mut renewed, old).unwrap();
+    assert_eq!(
+        advance_word(&mut renewed, &mut api, Some(Registered(first)))["phase"],
+        "relay_registration"
+    );
+    type Word = Option<fn(String) -> super::journey::RelayStep>;
+    let words: [(Word, &str); 3] = [
         (None, "relay_registration"),
         (Some(Checked), "relay_registration"),
         (Some(Registered), "first_contact"),
-    ] {
+    ];
+    for (relay, phase) in words {
         assert_eq!(advance_with(&mut store, &mut api, relay)["phase"], phase);
     }
     assert!(stage_relay(&mut store, new).is_err(), "before any invoice");
@@ -2561,20 +2586,66 @@ fn provisiond_late_order_can_go_back_to_its_relay() {
     stage_relay(&mut store, new).unwrap();
     switch_relay(&mut store, new).unwrap();
     approve_on(&mut store, &mut api, "machine-b", new);
-    balance(&mut api, 800);
-    api.reply(200, json!({"offers":[offer()]}));
     api.reply(
         200,
         json!({"operations":[operation(&order, "running")],"next_cursor":null}),
     );
     api.reply(200, operation(&order, "running"));
-    assert_eq!(advance_machine(&mut store, &mut api)["phase"], "operation");
+    // Looking for the first order needs no word from the relay.
+    assert_eq!(
+        advance_with(&mut store, &mut api, None)["phase"],
+        "operation"
+    );
 
     let mut store = reopen(&store);
-    assert!(stage_relay(&mut store, "wss://third-relay.example/").is_err());
-    stage_relay(&mut reopen(&store), new).unwrap();
+    for relay in [new, "wss://third-relay.example/"] {
+        assert!(stage_relay(&mut store, relay).is_err());
+    }
     stage_relay(&mut store, old).unwrap();
     switch_relay(&mut store, old).unwrap();
+}
+
+#[test]
+fn provisiond_order_over_a_relay_set_by_hand_and_a_new_pass_exclude_each_other() {
+    let (mut store, mut api) = paid_order();
+    let own = "wss://own.example/";
+    approve_on(&mut store, &mut api, "machine-a", own);
+    for relay in [RELAYS[0], own] {
+        let mut staged = reopen(&store);
+        stage_relay(&mut staged, relay).unwrap();
+        let before = api.requests.len();
+        assert_eq!(
+            advance_machine(&mut staged, &mut api)["phase"],
+            "relay_replacement_open"
+        );
+        assert_eq!(api.requests.len(), before);
+    }
+    order_to_endpoint(&mut store, &mut api);
+    for relay in [RELAYS[0], own] {
+        assert!(stage_relay(&mut store, relay).is_err());
+    }
+}
+
+#[test]
+fn provisiond_refused_order_asks_the_relay_again_before_it_is_repeated() {
+    use super::journey::RelayStep::Checked;
+    let (mut store, mut api) = paid_order();
+    balance(&mut api, 800);
+    api.reply(200, json!({"offers":[offer()]}));
+    api.reply(400, json!({"error":{"kind":"invalid_request","message":"sold out","retryable":true,"details":{"sold_out":true}}}));
+    let refused = advance_with(&mut store, &mut api, Some(Checked));
+    assert_eq!(refused["refused"]["reason"], "sold_out");
+    api.reply(200, json!({"offers":[offer()]}));
+    let view = block_on(store.provisiond_advance_named(
+        &mut api,
+        &mut super::journey::CertificateIntroduction,
+        (ORIGIN, None, None),
+        true,
+        false,
+        2000,
+    ))
+    .unwrap();
+    assert_eq!(view["phase"], "relay_check");
 }
 
 #[test]
