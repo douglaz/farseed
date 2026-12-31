@@ -639,6 +639,8 @@ impl<S: Storage> Store<S> {
                         .procurement
                         .as_ref()
                         .is_some_and(|p| p.target.is_none())
+                        || active.relay_locator.url != pending.pass.relay_locator.url
+                            && self.provisiond_server_pending()
                     {
                         return Err(
                             "Finish or close the open server purchase before switching relay pass."

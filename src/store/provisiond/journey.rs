@@ -1343,6 +1343,45 @@ impl<S: Storage> Store<S> {
         self.hold_to(&machine, self.pins.clone());
     }
 
+    /// Whether a server is ordered, or may be, that is not saved yet. It is reached only through
+    /// the relay its approval named.
+    pub(in crate::store) fn provisiond_server_pending(&self) -> bool {
+        self.provisiond_purchases
+            .values()
+            .chain(self.provisiond_owned.values())
+            .any(|p| {
+                p.gone.is_none()
+                    && p.failed.is_none()
+                    && !p.disposed
+                    && !self.poc_targets.contains_key(&p.plan.approval.machine)
+                    && (p.vendor_machine.is_some()
+                        || p.late_machine.is_some()
+                        || self.accepted_create(&p.plan).is_some()
+                        || self
+                            .provisiond_attempts
+                            .get(&p.plan.create_key)
+                            .is_some_and(order_unresolved))
+            })
+    }
+
+    /// The address the active paid pass must carry for this server. It is needed before the first
+    /// contact, when the server is not saved yet.
+    pub(in crate::store) fn provisiond_handover_target(
+        &self,
+        machine: &str,
+    ) -> Option<&TargetRecord> {
+        let (purchase, endpoint) = self.purchase_with_endpoint(machine)?;
+        if self.poc_targets.contains_key(machine) {
+            return self
+                .paid_v2_target(machine)
+                .ok()
+                .filter(|_| self.poc_target_matches_identity(machine, &purchase.plan.identity));
+        }
+        let pass = self.active_paid_pass()?;
+        (endpoint.profile == "paid-v2" && endpoint.relay == pass.relay_locator.url)
+            .then_some(endpoint)
+    }
+
     pub(in crate::store) fn check_provisiond_endpoint(
         &self,
         target: &TargetRecord,
@@ -1445,6 +1484,14 @@ impl<S: Storage> Store<S> {
             return Ok(paused);
         }
         let a = &plan.approval;
+        // Nothing is paid or ordered for a server the vault's relay pass can no longer reach.
+        if plan.profile == "paid-v2"
+            && self
+                .active_paid_pass()
+                .is_none_or(|pass| pass.relay_locator.url != a.relay)
+        {
+            return Ok(json!({"phase":"relay_changed"}));
+        }
         if !self.provisiond_attempts.contains_key(key)
             && let Some(view) = self
                 .fund_purchase(api, plan, another_deposit, now_ms)

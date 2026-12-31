@@ -1213,6 +1213,7 @@ impl<S: Storage> Store<S> {
             .chain(&self.procurement)
             .filter(|purchase| purchase.machine == machine)
             .find_map(|purchase| self.handed_to_pass(purchase))
+            .or_else(|| self.provisiond_handover_target(machine))
             .ok_or_else(|| "No confirmed handover.".into())
     }
     pub(super) fn procurement_report(&self) -> Value {

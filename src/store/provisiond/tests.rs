@@ -2406,3 +2406,80 @@ fn provisiond_deleted_server_is_not_saved() {
         assert!(store.poc_target("machine-a").is_none());
     }
 }
+
+#[test]
+fn provisiond_paid_relay_learns_the_address_before_the_first_contact() {
+    use crate::store::paid_pass::tests::commit;
+    let (old, new) = ("wss://old-relay.example/", "wss://new-relay.example/");
+    let terms = crate::allocation::PaidTerms {
+        operator: "Example relay".into(),
+        price_sat: 100,
+        length_secs: 86400,
+        max_destinations: 4,
+    };
+    let now = 1_800_000_000;
+    let renew = |store: &mut Store<MemoryStorage>| {
+        commit(store, |s| {
+            s.activate_paid_pass_renewal(new, now + 3600, now)
+        })
+    };
+    let mut store = ready();
+    account(&mut store);
+    block_on(store.reserve_paid_pass(old, &terms)).unwrap();
+    let mut api = Script::default();
+    api.reply(200, json!({"offers":[offer()]}));
+    balance(&mut api, 0);
+    let plan = Approval {
+        relay: old.into(),
+        ..approval("machine-a", 800)
+    };
+    block_on(store.provisiond_approve(&mut api, ORIGIN, plan)).unwrap();
+    assert!(store.paid_handover_target("machine-a").is_err());
+    commit(&mut store, |s| {
+        s.stage_paid_pass_renewal(
+            new,
+            &terms,
+            crate::store::paid_pass::Route::Publisher,
+            Default::default(),
+        )
+    })
+    .unwrap();
+
+    // An approval that was never sent holds no pass, and is not sent through one that is gone.
+    let mut moved = reopen(&store);
+    renew(&mut moved).unwrap();
+    let before = api.requests.len();
+    assert_eq!(
+        advance_machine(&mut moved, &mut api)["phase"],
+        "relay_changed"
+    );
+    assert_eq!(api.requests.len(), before);
+
+    let endpoint = order_to_endpoint(&mut store, &mut api);
+    assert!(
+        renew(&mut store).is_err(),
+        "the ordered server needs its relay"
+    );
+    for store in [&store, &reopen(&store)] {
+        let target = store.paid_handover_target("machine-a").unwrap();
+        assert_eq!(
+            (target.host.as_str(), target.relay.as_str()),
+            ("192.0.2.8", old)
+        );
+    }
+    accept_certificate(&mut store, &endpoint);
+    block_on(store.host_certificate_removed("machine-a", 0)).unwrap();
+    commit(&mut store, |s| {
+        s.approve_pending_pass_hosts(new, ["machine-a".to_string()].into())
+    })
+    .unwrap();
+    commit(&mut store, |s| {
+        s.record_pending_pass_host(new, "machine-a", "192.0.2.8")
+    })
+    .unwrap();
+    renew(&mut store).unwrap();
+    for store in [&store, &reopen(&store)] {
+        assert_eq!(store.poc_target("machine-a").unwrap().relay, new);
+        assert_eq!(store.paid_handover_target("machine-a").unwrap().relay, new);
+    }
+}
