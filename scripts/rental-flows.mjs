@@ -627,6 +627,34 @@ export const rentalScenarios = {
     says('A part is still missing');
     check(more().split('true').length === 2, `nor after a new approval: ${more()}`);
   },
+  // A session that ends takes its modes with it. Both approvals name what the provider's server has after that.
+  async rentalSessionEnds({q, open, check, asks, says, seen, press, send, report, serve, world, owned, running, openServer}) {
+    const session = {sessions: [{identity: 's1', session_state: 'live', bound_set: ['server-1'], goal: null}]};
+    const brief = {standing_modes: [{mode: 'no_brief', label: 'Acting on a goal with no brief'}]}, line = 'acting on a goal with no brief';
+    const end = async () => { world.machine = running(); send(report(owned({sessions: []}))); };
+    await open(owned(session));
+    await openServer(running(brief));
+    // It ends beside the price.
+    await press('Add time');
+    says(line);
+    await end();
+    check(!/Approve/.test(q('#m16-job').innerText), 'no approval before the server is read again');
+    await serve();
+    check(!seen().includes(line), 'the mode has ended');
+    await press('Approve and pay');
+    check(asks('approve_extension')[0].approval.modes.length === 0, 'more time names what stands');
+    // It ends on the server's page, and before the deletion.
+    send(report(owned(session)));
+    await openServer(running(brief));
+    await end();
+    await serve();
+    q('#m16-server summary').click();
+    await press('Delete server');
+    check(!seen().includes(line), 'the deletion shows no mode that ended');
+    q('#m16-delete').click();
+    await press('Delete server');
+    check(asks('delete').length === 1 && asks('delete')[0].approval.modes.length === 0, 'the deletion names what stands');
+  },
   // A stop says what is true: about the balance, the server and the request.
   async rentalStops({open, check, says, seen, account, orderSmall, comeBack, world}) {
     account();
@@ -986,9 +1014,9 @@ export const rentalScenarios = {
     check(!visible(q('#m11-health')) && !visible(q('#m2-machine-live')), 'nothing to do on a server that is off');
     await shot('D3');
     world.more = {phase: 'extension_reviving'};
-    world.machine = running({extension: {phase: 'extension_reviving'}}, {state: 'stopped'});
     await press('Add time and switch it on');
     says('The time counts from the moment the server runs.');
+    world.machine = running({extension: {phase: 'extension_reviving'}}, {state: 'stopped'});
     await press('Approve');
     says('Switching your server on');
     await shot('D4');

@@ -102,7 +102,10 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     if (view.dropped) return;
     // What was read stays on the screen while the provider wants fewer questions.
     const wait = view.phase === 'rate_limited' && !['silent', undefined].includes(state(seen.get(machine)));
-    if (!wait) seen.set(machine, view.error ? {phase: 'silent'} : view);
+    if (!wait) {
+      seen.set(machine, view.error ? {phase: 'silent'} : view);
+      if (machine === here.machine) here.renew = false;
+    }
     if (view.phase === 'gone') await readStatus();
     if (machine === here.machine) again(wait ? 0 : pace(got()), read);
     return wait ? undefined : seen.get(machine);
@@ -124,12 +127,13 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     const at = enter(here.machine, job, more);
     workspace.showRented(at.machine, 'rented-server');
     if (job === 'time') return askPrice(at);
-    if (!got(at)) await read(at);
+    // Both approvals name the modes that stand, and those change with the sessions of the server.
+    await read(at);
   }
   // What the time costs now, from the provider itself: one question for each press, and never one by itself.
   async function askPrice(at) {
     at.price = undefined;
-    const restored = rental(at.machine), view = !got(at) || restored ? await read(at) : got(at);
+    const restored = rental(at.machine), view = await read(at);
     if (quiet()) { at.price = {answer: {phase: 'rate_limited', retry_at_ms: Date.now() + quiet()}}; return; }
     const balance = await step(at, 'read', {request: {read: 'balance'}});
     if (balance.dropped) return;
@@ -445,6 +449,13 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
       // What was read before is shown until the provider answers again.
       if (seen.has(name)) entered ? soon(read) : again(pace(got()), read);
     }
+    // A session that ends takes its modes with it. Nothing is approved here before the next read.
+    const works = name !== undefined && holds(name);
+    if (here.job && here.works && !works && !here.going) {
+      here.renew = true;
+      soon(read);
+    }
+    here.works = works;
     const mine = name !== undefined && bought(name);
     document.body.dataset.rented = mine && label(name) ? 'only' : '';
     slots.server.hidden = !mine || view !== 'machine-detail';
@@ -472,7 +483,10 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
       if (left > 0) turn = setTimeout(draw, Math.min(left + 200, 0x7fffffff));
       const text = job === 'delete' ? `Delete ${machine}?` : paid && kind(paid) === 'paying' ? 'Pay for 30 more days' : 'Add 30 days';
       if (title.textContent !== text) title.textContent = text;
-      paint(slots.job, [machine, job, price, paid, here.note, said(), got()?.standing_modes, holds(machine), vendorId(machine), savedHere(machine), left <= 0, paid && kind(paid), waiting(paid ?? price?.answer), unkept()], () => (job === 'delete' ? drawDelete : drawTime)(slots.job));
+      paint(slots.job, [machine, job, price, paid, here.note, here.renew, said(), got()?.standing_modes, holds(machine), vendorId(machine), savedHere(machine), left <= 0, paid && kind(paid), waiting(paid ?? price?.answer), unkept()], () => {
+        if (here.renew) el(slots.job, 'p', 'Asking the provider…', 'step').setAttribute('role', 'status');
+        else (job === 'delete' ? drawDelete : drawTime)(slots.job);
+      });
     }
   }
 
