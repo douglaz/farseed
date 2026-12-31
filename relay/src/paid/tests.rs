@@ -485,6 +485,8 @@ async fn silent_connections_are_charged_at_the_address_and_compete_only_for_its_
         peer.write_all(b"\r\n\r\n\0\r\nQUIT\n\x21\x11\x00\x0c\0\0\0\0\0\0\0\0\0\0\0\0\x16")
             .await
             .unwrap();
+        // While the data is on its way nothing else runs, and the paused clock would jump to the time limit.
+        accepted.readable().await.unwrap();
         guests.push(
             relay
                 .visitor(&mut accepted, front, Instant::now())
