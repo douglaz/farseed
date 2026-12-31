@@ -4,6 +4,7 @@ use crate::dispatch::{
     Access, ApprovedEntry, BillingInterval, MachineEntry, Period, RecurringCost, Unit,
 };
 use crate::poc::targets::TargetRecord;
+use crate::store::restore::{Rental, RentalProvider};
 use provisiond::{Mutation, Refusal, Transport};
 mod deletion;
 pub(super) mod extension;
@@ -1412,6 +1413,22 @@ impl<S: Storage> Store<S> {
         };
         (confirmed != Some(&RelayStep::Checked(pass.public_key.clone())))
             .then(|| json!({"phase":"relay_check","pass":pass.public_key}))
+    }
+
+    /// The provider's id of this saved server, which its create order brought. A deleted one keeps it.
+    pub(in crate::store) fn provisiond_rental(&self, machine: &str) -> Option<Rental> {
+        self.provisiond_purchases
+            .values()
+            .chain(self.provisiond_owned.values())
+            .filter(|p| p.plan.approval.machine == machine)
+            .find(|p| self.poc_target_matches_identity(machine, &p.plan.identity))
+            .and_then(|p| {
+                Some(Rental {
+                    provider: RentalProvider::Provisiond,
+                    origin: p.plan.origin.clone(),
+                    vendor_id: p.vendor_machine.clone()?,
+                })
+            })
     }
 
     /// Whether the provider has deleted this saved server.

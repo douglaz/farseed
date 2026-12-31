@@ -25,6 +25,9 @@ pub(crate) struct Record {
     /// What the server list a restore read said of the machine's pins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     host_pins: Option<History>,
+    /// The provider's id of a restored server, as the list named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rental: Option<super::restore::Rental>,
 }
 
 /// What the machine's class says about holding a key that can spend (`ARC-36a`, `ARC-37`).
@@ -78,6 +81,7 @@ impl Record {
         relay_identity: Identity,
         class_answer: ClassAnswer,
         host_pins: Option<History>,
+        rental: Option<super::restore::Rental>,
     ) -> Record {
         Record {
             target,
@@ -88,6 +92,7 @@ impl Record {
             application_inference_keys: Vec::new(),
             key_card_class: None,
             host_pins,
+            rental,
         }
     }
 
@@ -144,9 +149,11 @@ impl Record {
     }
 
     pub(super) fn needs_certificate_journal(&self) -> bool {
-        self.host_pins
-            .as_ref()
-            .is_some_and(History::has_certificate)
+        self.rental.is_some()
+            || self
+                .host_pins
+                .as_ref()
+                .is_some_and(History::has_certificate)
     }
 
     /// Whether 1.0 cannot read this record: it has no harness-default class, and it admits a
@@ -434,6 +441,9 @@ impl<S: Storage> Store<S> {
                 value["key_card_class"] = json!(record.key_card_class);
                 if self.restored_targets.contains(&record.target.machine) {
                     value["restored"] = true.into();
+                    if let Some(rental) = &record.rental {
+                        value["rental"] = json!(rental);
+                    }
                 }
                 value
             })
@@ -625,6 +635,7 @@ impl<S: Storage> Store<S> {
             application_inference_keys: Vec::new(),
             key_card_class: None,
             host_pins: None,
+            rental: None,
         };
         let (mut dispatch, allocation) = self.poc_projections(&record)?;
         let pins = self.pins_with(&record);
@@ -660,6 +671,17 @@ impl<S: Storage> Store<S> {
             let restored = self.poc_targets.get(machine)?.host_pins.as_ref()?;
             restored.vendor.clone()
         })
+    }
+
+    /// The provider's id of `machine` when a prepaid balance paid for it: from its order here, or
+    /// from the list that a restore read.
+    pub(super) fn rental(&self, machine: &str) -> Option<super::restore::Rental> {
+        self.provisiond_rental(machine)
+            .or_else(|| self.restored_rental(machine).cloned())
+    }
+
+    pub(super) fn restored_rental(&self, machine: &str) -> Option<&super::restore::Rental> {
+        self.poc_targets.get(machine)?.rental.as_ref()
     }
 
     /// The purchase `machine` was bought with here.
@@ -714,6 +736,9 @@ impl<S: Storage> Store<S> {
             return Err("a restored target outside a restored store".into());
         }
         record.target.validate()?;
+        if record.rental.as_ref().is_some_and(|rental| !rental.valid()) {
+            return Err("a restored target names no machine of its provider".into());
+        }
         let current_access = Access::ad_hoc();
         let legacy_access = Access {
             revision: crate::dispatch::LEGACY_AD_HOC_REVISION,
@@ -893,6 +918,7 @@ impl<S: Storage> Store<S> {
             application_inference_keys: Vec::new(),
             key_card_class: None,
             host_pins: None,
+            rental: None,
         }
     }
 }

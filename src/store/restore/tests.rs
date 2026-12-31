@@ -312,16 +312,63 @@ fn wrong_words_and_foreign_or_edited_lists_are_refused_before_anything_is_writte
 }
 
 #[test]
-fn only_a_certificate_route_needs_the_later_list_version() {
+fn only_a_certificate_route_or_a_rental_needs_the_later_list_version() {
     let (_, _, code) = original();
-    let mut value: Value =
+    assert_eq!(body(&code).version, 1);
+    let plain: Value =
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(&code[PREFIX.len()..]).unwrap()).unwrap();
-    value["body"]["servers"][0]["host_pins"]["pins"][0]["route"] = json!("attest_certificate");
-    for (number, accepted) in [(1, false), (10, true)] {
-        value["body"]["version"] = json!(number);
+    assert!(!plain.to_string().contains("rental"));
+    let (mut certificate, mut rental) = (plain.clone(), plain);
+    certificate["body"]["servers"][0]["host_pins"]["pins"][0]["route"] =
+        json!("attest_certificate");
+    rental["body"]["servers"][0]["rental"] = json!({"provider":"provisiond",
+        "origin":"https://provider.example.invalid","vendor_id":"id"});
+    for half in ["provider", "origin", "vendor_id"] {
+        let mut value = rental.clone();
+        value["body"]["version"] = json!(10);
+        let row = &mut value["body"]["servers"][0]["rental"];
+        row.as_object_mut().unwrap().remove(half);
         let code = format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode(value.to_string()));
-        assert_eq!(decode(&code).is_ok(), accepted, "version {number}");
+        assert!(decode(&code).is_err(), "without {half}");
     }
+    for mut value in [certificate, rental] {
+        for (number, accepted) in [(1, false), (10, true)] {
+            value["body"]["version"] = json!(number);
+            let code = format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode(value.to_string()));
+            assert_eq!(decode(&code).is_ok(), accepted, "version {number}");
+        }
+    }
+}
+
+#[test]
+fn a_listed_rental_names_a_canonical_origin_and_a_machine_id() {
+    let (store, words, code) = original();
+    let restored = |origin: &str, vendor_id: &str| {
+        let mut body = body(&code);
+        body.version = CERTIFICATE_VERSION;
+        body.servers[0].rental = Some(Rental {
+            provider: RentalProvider::Provisiond,
+            origin: origin.into(),
+            vendor_id: vendor_id.into(),
+        });
+        let code = encode(store.seed().unwrap(), body);
+        let made = restore(
+            MemoryStorage::default(),
+            &Fixed,
+            pass(),
+            words.clone(),
+            &code,
+        );
+        block_on(made).is_ok()
+    };
+    let (origin, id) = (
+        "https://provider.example.invalid",
+        "00000000-0000-4000-8000-000000000002",
+    );
+    assert!(restored(origin, id));
+    assert!(!restored("https://provider.example.invalid/", id));
+    assert!(!restored("http://provider.example.invalid", id));
+    assert!(!restored(origin, "../machines"));
 }
 
 #[test]

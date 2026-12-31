@@ -20,8 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The stable prefix of an exported server-list code.
 pub const PREFIX: &str = "farseed-servers-v1:";
-/// The version of the signed payload. Only a list that names a certificate route needs the later one,
-/// so a build that does not know that route still reads every other list.
+/// The version of the signed payload. Only a list that names a certificate route or a rental needs the
+/// later one, so a build that does not know them still reads every other list.
 const VERSION: u32 = 1;
 const CERTIFICATE_VERSION: u32 = 10;
 /// The longest code read. A server is a few hundred bytes, so this is thousands of them.
@@ -54,6 +54,32 @@ pub struct Server {
     /// Its pins' routes, installations and readings. Absent in a list from an earlier build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_pins: Option<crate::pins::History>,
+    /// The provider's id of a server paid from a prepaid balance (`STA-22b`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rental: Option<Rental>,
+}
+
+/// Which machine a listed server is at the provider that a prepaid balance paid for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rental {
+    pub provider: RentalProvider,
+    pub origin: String,
+    pub vendor_id: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RentalProvider {
+    Provisiond,
+}
+
+impl Rental {
+    pub(super) fn valid(&self) -> bool {
+        crate::poc::provisioning::provider_origin(&self.origin)
+            .is_ok_and(|origin| origin == self.origin)
+            && crate::poc::provisioning::provisiond::safe_id(&self.vendor_id)
+    }
 }
 
 impl Server {
@@ -147,15 +173,11 @@ fn encode(seed: &Seed, body: Body) -> String {
 }
 
 fn version(servers: &[Server]) -> u32 {
-    let certificate = servers
-        .iter()
-        .filter_map(|server| server.host_pins.as_ref())
-        .any(crate::pins::History::has_certificate);
-    if certificate {
-        CERTIFICATE_VERSION
-    } else {
-        VERSION
-    }
+    let later = servers.iter().any(|server| {
+        let pins = server.host_pins.as_ref();
+        server.rental.is_some() || pins.is_some_and(crate::pins::History::has_certificate)
+    });
+    if later { CERTIFICATE_VERSION } else { VERSION }
 }
 
 /// Reads a code strictly: the prefix, unpadded base64url, and exactly the members written.
@@ -223,6 +245,9 @@ fn checked(seed: &Seed, signed: Signed) -> Result<Restorable, String> {
     for server in &body.servers {
         let target = server.target();
         target.validate().map_err(|_| INCONSISTENT)?;
+        if server.rental.as_ref().is_some_and(|rental| !rental.valid()) {
+            return Err(INCONSISTENT.into());
+        }
         if !names.insert(&server.machine) {
             return Err(INCONSISTENT.into());
         }
@@ -243,6 +268,7 @@ fn checked(seed: &Seed, signed: Signed) -> Result<Restorable, String> {
                     relay_identity.clone().ok_or(INCONSISTENT)?,
                     server.audience,
                     server.host_pins.clone(),
+                    server.rental.clone(),
                 ));
             }
             _ => return Err(INCONSISTENT.into()),
@@ -278,6 +304,7 @@ impl<S: Storage> Store<S> {
             audience: ClassAnswer::NotSure,
             state: ServerState::Active,
             host_pins: None,
+            rental: None,
         };
         let code = encode(
             seed,
@@ -335,6 +362,7 @@ impl<S: Storage> Store<S> {
                         ServerState::Retired
                     },
                     host_pins: self.pin_history(&target.machine),
+                    rental: self.rental(&target.machine),
                 }
             })
             .collect();

@@ -2426,6 +2426,33 @@ fn saved_server() -> (Store<MemoryStorage>, Script) {
     (store, api)
 }
 
+/// `store` restored from its own words and server list.
+fn from_list(store: &Store<MemoryStorage>) -> Store<MemoryStorage> {
+    let words = Zeroizing::new(store.seed().unwrap().phrase().as_bytes().to_vec());
+    let list = store.server_list().unwrap();
+    let storage = MemoryStorage::default();
+    let code = list["code"].as_str().unwrap();
+    let made = restore::restore(storage.clone(), &Fixed, pass(), words, code);
+    assert!(block_on(made).is_ok());
+    block_on(unlock(storage, &Fixed, pass())).unwrap()
+}
+
+#[test]
+fn provisiond_server_list_keeps_the_machine_id_through_restores() {
+    let (store, _) = saved_server();
+    assert!(store.poc_targets_view()[0].get("rental").is_none());
+    let wanted = json!({"provider":"provisiond","origin":ORIGIN,"vendor_id":MACHINE});
+    // The second time from a restored vault, which has no order of its own.
+    let mut store = from_list(&store);
+    for _ in 0..2 {
+        let view = &store.poc_targets_view()[0];
+        assert_eq!(view["rental"], wanted);
+        assert_ne!(view["host_key_check"], true);
+        assert!(store.rented_from("machine-a").is_none());
+        store = from_list(&store);
+    }
+}
+
 #[test]
 fn provisiond_saved_server_is_deleted_outside_a_session_by_its_own_approval() {
     use crate::modes::Mode::NoArtifactPin;
