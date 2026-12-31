@@ -8,15 +8,38 @@ use crate::store::provisiond::{
 
 thread_local! {
     static REQUEST: RefCell<std::rc::Weak<Pending>> = const { RefCell::new(std::rc::Weak::new()) };
-    static LATE_REPLIES: RefCell<Vec<std::rc::Weak<Pending>>> = const { RefCell::new(Vec::new()) };
+    static LATE_REPLIES: RefCell<Vec<LateReply>> = const { RefCell::new(Vec::new()) };
     static ENROLLMENT: RefCell<Option<Enrollment>> = const { RefCell::new(None) };
+}
+
+struct LateReply {
+    pending: std::rc::Weak<Pending>,
+    extension: bool,
+}
+
+fn clear_for_account_change() {
+    ENROLLMENT.with_borrow_mut(|saved| *saved = None);
+    LATE_REPLIES.with_borrow_mut(|replies| {
+        replies.retain(|reply| {
+            let Some(pending) = reply.pending.upgrade() else {
+                return false;
+            };
+            if reply.extension {
+                pending.stop();
+            }
+            !reply.extension
+        });
+    });
 }
 
 pub(super) fn clear() {
     ENROLLMENT.with_borrow_mut(|saved| *saved = None);
-    LATE_REPLIES.with_borrow_mut(|pending| {
-        for request in pending.drain(..).filter_map(|weak| weak.upgrade()) {
-            request.stop();
+    LATE_REPLIES.with_borrow_mut(|replies| {
+        for pending in replies
+            .drain(..)
+            .filter_map(|reply| reply.pending.upgrade())
+        {
+            pending.stop();
         }
     });
     REQUEST.with_borrow(|pending| {
@@ -257,8 +280,11 @@ impl Transport for BrowserTransport {
             futures_util::future::Either::Left((result, _)) => result,
             futures_util::future::Either::Right((_, pending_reply)) => {
                 LATE_REPLIES.with_borrow_mut(|requests| {
-                    requests.retain(|request| request.strong_count() != 0);
-                    requests.push(Rc::downgrade(&pending));
+                    requests.retain(|reply| reply.pending.strong_count() != 0);
+                    requests.push(LateReply {
+                        pending: Rc::downgrade(&pending),
+                        extension,
+                    });
                 });
                 let continuation = self.0.clone();
                 let origin = origin.to_owned();
@@ -315,7 +341,7 @@ pub async fn provisiond_request(origin: String, request: String) -> Result<Strin
             invitation,
             replace_closed,
         } => {
-            clear();
+            clear_for_account_change();
             match store
                 .provisiond_enrol(&mut api, &origin, &invitation.0, replace_closed)
                 .await
@@ -362,7 +388,7 @@ pub async fn provisiond_request(origin: String, request: String) -> Result<Strin
             json!({"confirmed":true})
         }
         Action::Restore { recovery } => {
-            clear();
+            clear_for_account_change();
             match store
                 .provisiond_restore(&mut api, &origin, &recovery.0)
                 .await

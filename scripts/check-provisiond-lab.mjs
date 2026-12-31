@@ -216,6 +216,8 @@ async function browserTransport() {
       outgoing.destroy();
       return;
     }
+    const depositReply = name === 'POST /v1/deposits' ? routed.depositReply : null;
+    if (depositReply) routed.depositReply = null;
     const drop = routed.drop === name;
     if (drop) routed.drop = null;
     try {
@@ -243,8 +245,16 @@ async function browserTransport() {
           outgoing.destroy();
         });
       } else {
-        outgoing.writeHead(reply.statusCode, reply.headers);
-        reply.pipe(outgoing);
+        const forward = () => {
+          if (outgoing.destroyed) {
+            reply.resume();
+            return;
+          }
+          outgoing.writeHead(reply.statusCode, reply.headers);
+          reply.pipe(outgoing);
+        };
+        if (depositReply) void depositReply.then(forward);
+        else forward();
       }
     });
     upstream.on('error', () => outgoing.destroy());
@@ -277,7 +287,8 @@ async function browserTransport() {
   await page.afterLoad(`(${installDriver.toString()})(${JSON.stringify(providerOrigin)})`);
   const call = (method, args) => page.evaluate(`labDriver[${JSON.stringify(method)}](...${JSON.stringify(args)})`);
   await call('open', [true]);
-  return {routed, ask:request => call('ask',[request]), reopen:() => call('open',[false])};
+  return {routed, ask:request => call('ask',[request]), reopen:() => call('open',[false]),
+    recordCount:() => call('recordCount',[])};
 }
 
 function installDriver(origin) {
@@ -330,6 +341,13 @@ function installDriver(origin) {
       }
       return true;
     },
+    async recordCount() {
+      const root = await navigator.storage.getDirectory();
+      const vault = await root.getDirectoryHandle('tau-web-store');
+      let count = 0;
+      for await (const key of vault.keys()) if (/^[0-9]+$/.test(key)) count += 1;
+      return count;
+    },
     async ask(ask) {
       const request = String(++sequence);
       const reply = await expectMessage(data => data.provisiond?.request === request,
@@ -345,7 +363,7 @@ try {
   record('Provider lab ready on loopback');
   current = 'served worker';
   const harness = await browserTransport();
-  const {ask, routed, reopen} = harness;
+  const {ask, routed, reopen, recordCount} = harness;
   const read = (read, fields = {}, enrollment_id) => ask({action:'read',request:{read,...fields},enrollment_id});
   current = 'first recovery refusal';
   const wrong = await ask({action:'restore',recovery:'pvd_r_' + 'f'.repeat(64)});
@@ -390,9 +408,22 @@ try {
   await reopen();
   const count = () => routed.counts.get('POST /v1/deposits');
   expect((await activate(false)).unknown && count() === 1, 'activation replayed a lost deposit');
-  const funding = await activate(true);
+  current = 'late replacement deposit across a balance switch';
+  const heldReply = Promise.withResolvers();
+  routed.depositReply = heldReply.promise;
+  expect((await activate(true)).unknown && count() === 2, 'replacement did not reach the soft timeout');
+  expect((await ask({action:'restore',recovery:spareRecovery.recovery})).restored,
+    'could not switch away from the pending deposit');
+  const beforeReply = await recordCount();
+  heldReply.resolve();
+  await waitFor(async () => await recordCount() > beforeReply, 'late invoice was not journaled', 8);
+  expect((await ask({action:'status'})).last_invoice === null, 'the other balance saw an invoice');
+  await reopen();
+  expect((await ask({action:'restore',recovery:saved.recovery})).restored,
+    'could not restore the deposit balance');
+  const funding = await activate(false);
   const invoice = funding.deposit?.lightning?.invoice;
-  expect(invoice?.startsWith('lnbcrt') && count() === 2, 'replacement regtest invoice unavailable');
+  expect(invoice?.startsWith('lnbcrt') && count() === 2, 'late regtest invoice unavailable after reopen');
   const payRegtest = invoice => {
     expect(invoice?.startsWith('lnbcrt'), 'regtest invoice unavailable');
     execFileSync('python3',[join(checkout,'tools/regtest/network.py'),'--dir',join(data,'network'),
@@ -402,7 +433,7 @@ try {
   await waitFor(async () => (await activate(false)).available_sats >= funding.deposit.requested_sats,
     'activation did not return the credited balance');
   expect(count() === 2, 'credited activation opened an extra invoice');
-  record('Lost deposit, reopen, fresh intent, one payment, and credited activation');
+  record('Lost deposit, delayed replacement across a balance switch and reopen, one payment, and credited activation');
 
   current = 'real worker redirect refusal';
   routed.redirect = true;

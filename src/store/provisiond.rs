@@ -1394,12 +1394,11 @@ impl<S: Storage> Store<S> {
             )? == intent
             && safe_view(self, &deposit)
         {
-            let current = self.balance_account(origin).is_some_and(|a| {
-                a.scope == intent.tenant
-                    && !self.is_closed(a)
-                    && self.latest_deposit(a).is_some_and(|latest| latest == key)
-            });
-            if !current {
+            let latest = self
+                .provisiond_latest_deposits
+                .get(&(intent.origin.clone(), intent.tenant.clone()))
+                .is_some_and(|latest| latest == key);
+            if !latest {
                 deposit["lightning"]["invoice"] = Value::Null;
             }
             self.commit_provisiond(Record::Accepted {
@@ -1407,7 +1406,11 @@ impl<S: Storage> Store<S> {
                 evidence: deposit.clone(),
             })
             .await?;
-            return Ok(if current {
+            let show = latest
+                && self.balance_account(origin).is_some_and(|account| {
+                    account.scope == intent.tenant && !self.is_closed(account)
+                });
+            return Ok(if show {
                 self.provisiond_attempts[key].mask_extension_invoice(
                     &mut deposit,
                     proof,

@@ -1056,20 +1056,25 @@ fn provisiond_closed_balance_keeps_invoice_history_and_restores() {
     );
 }
 
-#[test]
-fn provisiond_late_disposed_order_prevents_a_second_create() {
+fn restore_balance(
+    store: &mut Store<MemoryStorage>,
+    api: &mut Script,
+    code: char,
+    generation: u64,
+) {
+    api.reply(
+        200,
+        json!({"spending_token":format!("pvd_s_{}", "e".repeat(64)),
+            "credential_generation":generation}),
+    );
+    let recovery = format!("pvd_r_{}", code.to_string().repeat(64));
+    block_on(store.provisiond_restore(api, ORIGIN, &recovery)).unwrap();
+}
+
+fn retained_balances() -> (Store<MemoryStorage>, Script) {
     let mut store = ready();
     account(&mut store);
     let mut api = Script::default();
-    let restore = |store: &mut Store<MemoryStorage>, api: &mut Script, code: char, generation| {
-        api.reply(
-            200,
-            json!({"spending_token":format!("pvd_s_{}", "e".repeat(64)),
-            "credential_generation":generation}),
-        );
-        let recovery = format!("pvd_r_{}", code.to_string().repeat(64));
-        block_on(store.provisiond_restore(api, ORIGIN, &recovery)).unwrap();
-    };
     api.reply(401, json!({}));
     block_on(store.provisiond_read(&mut api, ORIGIN, Read::Balance)).unwrap();
     let other = "00000000-0000-4000-8000-000000000009";
@@ -1084,7 +1089,60 @@ fn provisiond_late_disposed_order_prevents_a_second_create() {
             provisiond::SpendingToken::parse(&format!("pvd_s_{}", "c".repeat(64))).unwrap(),
     }))
     .unwrap();
-    restore(&mut store, &mut api, 'b', 1);
+    restore_balance(&mut store, &mut api, 'b', 1);
+    (store, api)
+}
+
+#[test]
+fn provisiond_late_deposit_is_payable_after_restoring_its_balance() {
+    let (mut store, mut api) = retained_balances();
+    api.replies.push_back(None);
+    assert_eq!(
+        block_on(store.submit_deposit(&mut api, ORIGIN, 800, 1000)).unwrap()["unknown"],
+        true
+    );
+    let original = api.requests.last().unwrap().2.clone().unwrap();
+    restore_balance(&mut store, &mut api, 'd', 1);
+
+    api.reply(200, deposit());
+    let reply = api.replies.pop_front().unwrap().unwrap();
+    assert_eq!(
+        block_on(store.provisiond_deposit_answer(ORIGIN, &original, reply, 1001)).unwrap(),
+        json!({"superseded":true})
+    );
+    assert!(store.provisiond_status(ORIGIN)["last_invoice"].is_null());
+
+    let mut store = reopen(&store);
+    assert!(store.provisiond_status(ORIGIN)["last_invoice"].is_null());
+    restore_balance(&mut store, &mut api, 'b', 2);
+    let mut invoice = deposit();
+    invoice["expired"] = json!(false);
+    invoice["credited_sats"] = json!(0);
+    api.reply(200, invoice.clone());
+    let activate = |store: &mut Store<MemoryStorage>, api: &mut Script| {
+        block_on(store.provisiond_activate(api, ORIGIN, 800, false, 1002)).unwrap()
+    };
+    let restored = activate(&mut store, &mut api);
+    assert_eq!(restored["deposit"]["id"], DEPOSIT);
+    assert!(restored["deposit"]["lightning"]["invoice"].is_string());
+
+    invoice["credited_sats"] = json!(800);
+    api.reply(200, invoice);
+    balance(&mut api, 800);
+    assert_eq!(activate(&mut store, &mut api)["available_sats"], 800);
+    assert_eq!(
+        api.requests
+            .iter()
+            .filter(|r| r.0 == "/v1/deposits" && r.1.is_some())
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn provisiond_late_disposed_order_prevents_a_second_create() {
+    let (mut store, mut api) = retained_balances();
+    let other = "00000000-0000-4000-8000-000000000009";
     approve(&mut store, &mut api, "machine-a");
     let advance = |store: &mut Store<MemoryStorage>, api: &mut Script, now| {
         block_on(store.provisiond_advance(api, &mut IntroductionStub, ORIGIN, false, false, now))
@@ -1117,12 +1175,12 @@ fn provisiond_late_disposed_order_prevents_a_second_create() {
     );
     let mut store = reopen(&store);
     assert_eq!(store.provisiond_status(ORIGIN)["phase"], "order_not_found");
-    restore(&mut store, &mut api, 'd', 1);
+    restore_balance(&mut store, &mut api, 'd', 1);
     assert!(block_on(store.provisiond_dispose_order(ORIGIN, &original)).is_err());
-    restore(&mut store, &mut api, 'b', 2);
+    restore_balance(&mut store, &mut api, 'b', 2);
     block_on(store.provisiond_dispose_order(ORIGIN, &original)).unwrap();
 
-    restore(&mut store, &mut api, 'd', 2);
+    restore_balance(&mut store, &mut api, 'd', 2);
     approve(&mut store, &mut api, "machine-b");
     balance(&mut api, 800);
     api.reply(200, json!({"offers":[offer()]}));
@@ -1133,7 +1191,7 @@ fn provisiond_late_disposed_order_prevents_a_second_create() {
         "queued"
     );
 
-    restore(&mut store, &mut api, 'b', 3);
+    restore_balance(&mut store, &mut api, 'b', 3);
     approve(&mut store, &mut api, "machine-a");
 
     let mut store = reopen(&store);
