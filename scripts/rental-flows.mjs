@@ -909,6 +909,33 @@ export const rentalScenarios = {
     await later();
     says('It is too late to add time');
   },
+  // After an error the page says what the worker shows, and no more.
+  async rentalErrors({q, open, check, says, seen, press, world, running, owned, openServer, iso, unpinned}) {
+    await open(owned());
+    await openServer(running());
+    await press('Add time');
+    world.more = {error: 'refused'};
+    world.machine = running({extension: {phase: 'extension_approved', approval: {modes: []}}, ...unpinned});
+    await press('Approve and pay');
+    says('Your approval no longer matches this server. Approve again.');
+    check(!seen().includes('does not answer'), 'the provider is not blamed');
+    const grace = running({}, {state: 'stopped', grace: {ends_at: iso(Date.now() + 3600000)}, committed_sats: 0});
+    for (const [action, view, text] of [['delete', grace, 'Nothing was deleted.'], ['delete', {error: 'timeout'}, 'We do not know yet if your deletion arrived.'],
+      ['delete', running({deletion: {phase: 'delete_approved'}}), 'We do not know yet if your deletion arrived.'],
+      ['approve_extension', running(), 'Nothing was approved.'], ['approve_extension', {error: 'timeout'}, 'We do not know yet if more time was approved.']]) {
+      await openServer(running());
+      if (action === 'delete') {
+        for (const fold of document.querySelectorAll('#m16-server details')) fold.open = true;
+        await press('Delete server');
+        q('#m16-delete').click();
+      } else await press('Add time');
+      world.answers = {[action]: () => ({error: 'timeout'})};
+      world.machine = view;
+      await press(action === 'delete' ? 'Delete server' : 'Approve and pay');
+      world.answers = undefined;
+      says(text);
+    }
+  },
 
   // Deleting: one approval, a lost answer, a request that never arrived, and a server that never proved itself.
   async rentalDelete({q, open, tap, expect, check, asks, says, press, later, world, running, owned, openServer, serve, report, send, endpoint, visible, shot}) {

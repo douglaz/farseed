@@ -65,6 +65,8 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
     if (['creating', 'running', 'stopped', 'failed'].includes(view.phase)) return view.machine.grace ? 'grace' : view.phase;
     return 'silent';
   }
+  // A server that the provider shows, with no deletion or extension that waits for the person.
+  const plain = view => ['creating', 'running', 'stopped', 'failed', 'grace'].includes(state(view));
   // What is moving is read again by itself, and a server that is kept for a short time once at its end.
   const pace = view => ['deleting', 'extension_reviving', 'creating'].includes(state(view)) ? RENTED_PACE.moving
     : state(view) === 'deletion_unknown' ? RENTED_PACE.open : graceEnd(view) > Date.now() ? Math.min(graceEnd(view) - Date.now() + 1000, 0x7fffffff) : undefined;
@@ -99,6 +101,7 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
     if (!wait) seen.set(machine, view.error ? {phase: 'silent'} : view);
     if (view.phase === 'gone') await readStatus();
     if (machine === here.machine) again(wait ? 0 : pace(got()), read);
+    return wait ? undefined : seen.get(machine);
   }
   // Each server once after the vault opens, so that Home can say that a paid time is over.
   async function readAll() {
@@ -142,7 +145,8 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
     if (answer.dropped) return;
     held = answer.phase === 'extension_waiting_for_command' ? at.machine : undefined;
     if (answer.phase === 'extension_approved') return pay(at);
-    await back(answer, 'Nothing was approved. Look at the server again before you press once more.');
+    await back(answer, view => (!view || state(view) === 'silent' ? 'We do not know yet if more time was approved.'
+      : plain(view) && !approved(view) ? 'Nothing was approved. Look at the server again before you press once more.' : ''));
   }
   // One step of the payment. The worker sends the request for more time once, when the balance covers it.
   async function pay(at, extra = {}) {
@@ -151,16 +155,20 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
     if (answer.dropped) return;
     if (answer.phase === 'rate_limited' && at.paid && kind(at.paid) === 'paying') return again(RENTED_PACE.paying, pay);
     if (answer.phase === 'extension_waiting_for_command') held = at.machine;
-    if (answer.phase?.startsWith('extension_') && !['extension_needs_funding', 'extension_needs_fresh_read'].includes(answer.phase) || answer.phase === 'lost') return back(answer);
+    if (answer.error || answer.phase?.startsWith('extension_') && !['extension_needs_funding', 'extension_needs_fresh_read'].includes(answer.phase) || answer.phase === 'lost') {
+      return back(answer, view => (view?.extension?.phase === 'extension_approved' && !approved(view) ? 'Your approval no longer matches this server. Approve again.' : ''));
+    }
     at.paid = answer;
     again(kind(answer) === 'paying' ? RENTED_PACE.paying : undefined, pay);
   }
-  // Back on the server's page with what the provider says now. `words`: what an error means.
-  async function back(answer = {}, words = '') {
+  // Back on the server's page with what the provider says now. `words`: what an error means, before that
+  // read and after it. Only the read shows whether anything was sent.
+  async function back(answer = {}, words = () => '') {
     if (answer.phase === 'extension_refused') return refused(answer);
-    const at = enter(here.machine, undefined, {note: answer.error ? words : answer.phase === 'extension_accepted' ? 'The provider confirmed the added time.' : ''});
+    const at = enter(here.machine, undefined, {note: answer.error ? words() : answer.phase === 'extension_accepted' ? 'The provider confirmed the added time.' : ''});
     workspace.showRented(at.machine, 'machine-detail');
-    await read(at);
+    const view = await read(at);
+    if (answer.error) at.note = words(view);
   }
   function refused({answer: {refused}, retry_at_ms, approval}) {
     const {cap_too_low, insufficient_balance} = refused.reason;
@@ -179,7 +187,8 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
   async function remove(at, approval) {
     const answer = await step(at, 'delete', {approval});
     if (answer.dropped) return;
-    await back(answer, 'Nothing was deleted. Look at the server again before you press once more.');
+    await back(answer, view => (plain(view) && !view.deletion ? 'Nothing was deleted. Look at the server again before you press once more.'
+      : !view || plain(view) || state(view) === 'silent' ? 'We do not know yet if your deletion arrived.' : ''));
   }
   async function removeAgain(at, {phase, key}) {
     if (phase === 'deletion_not_found') {
@@ -204,6 +213,7 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
   // The server at the provider: its state, or the one thing that waits for the person.
   function drawState(parent, view) {
     const word = state(view), {machine: server = {}, extension, deletion} = view;
+    if (here.note) el(parent, 'p', here.note).setAttribute('role', 'status');
     const box = el(parent, 'section', '', word === 'grace' ? 'step needs-care' : 'step');
     const scene = (title, ...lines) => { el(box, 'h2', title); for (const line of lines) el(box, 'p', line); };
     const giveUp = () => {
@@ -284,7 +294,6 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
       }
     } else {
       pill(box, {running: 'Running', creating: 'Starting', stopped: 'Switched off', failed: 'Fault at the provider'}[word], word === 'running' ? 'ok' : 'warn');
-      if (here.note) el(box, 'p', here.note).setAttribute('role', 'status');
       const {traffic} = server;
       facts(box, [['Paid until about', day(server.runway_until)], ['Balance', money(view)],
         ...(Number.isSafeInteger(traffic?.used_bytes) ? [['Sent this month', `${bytes(traffic.used_bytes)}${traffic.limit_bytes ? ` of ${bytes(traffic.limit_bytes)}` : ''}${traffic.observed_at ? `, read ${day(traffic.observed_at)}` : ''}`]] : [])]);
