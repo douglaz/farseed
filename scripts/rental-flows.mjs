@@ -93,12 +93,21 @@ export function rentalKit({q, check, message, posted, settled, base, send, scree
     tick();
     await press('Approve and pay');
   };
+  // The page comes back from another app: it reads the saved order again and asks about it.
+  const comeBack = async (advance, status = {}) => {
+    world.status = {...world.status, ...status};
+    world.advance = advance;
+    hide(true);
+    hide(false);
+    send(report());
+    await serve();
+  };
   const hide = hidden => {
     Object.defineProperty(document, 'hidden', {configurable: true, value: hidden});
     Object.defineProperty(document, 'visibilityState', {configurable: true, value: hidden ? 'hidden' : 'visible'});
     document.dispatchEvent(new Event('visibilitychange'));
   };
-  return {offer, invoice, endpoint, world, asks, serve, report, open, later, account, seen, says, cards, press, tick, orderSmall, hide};
+  return {offer, invoice, endpoint, world, asks, serve, report, open, later, account, seen, says, cards, press, tick, orderSmall, hide, comeBack};
 }
 
 // Without a complete set of settings the page is as it was: nothing drawn, nothing asked.
@@ -373,9 +382,6 @@ export const rentalScenarios = {
     await again('C9', {refused: {reason: {halted: 'solvency'}, observed_at_ms: at}}, ['The provider is not selling right now'], {phase: 'approved'});
     await again('C9b', invoice({gate: 'solvency'}), ['The provider is not selling right now'], {phase: 'funding'});
     check(!visible(q('#m16-order a[href^="lightning:"]')), 'no invoice while selling is paused');
-    await again('C10', {refused: {reason: {rate_limited: {retry_after_ms: 900000}}, observed_at_ms: at}, retry_at_ms: later15}, ['The provider asks us to wait', 'You can try again from'], {phase: 'approved'});
-    check([...document.querySelectorAll('#m16-order button')].at(-1).disabled && !/by itself/.test(q('#m16-order').innerText), 'the time is named and nothing goes on by itself');
-    window.putOff.splice(0);
     await again('C11', {refused: 'suspended'}, ['The provider has blocked your balance', 'help@balance.example', 'Copy details for the provider'], {phase: 'approved'});
     const contact = {phase: 'first_contact', approval: null, machines: [{machine: 'server-1', vendor_id: 'v1'}]};
     await again('C13', {phase: 'first_contact', endpoint, status: {refused: 'host-certificate-refused'}}, ['Farseed did not connect to this server'], contact);
@@ -391,6 +397,157 @@ export const rentalScenarios = {
     await press('Order again');
     check(asks('dispose_order').length === 1 && asks('dispose_order')[0].order_key === 'k1', 'the lost order is given up once');
     expect('rent-confirm', 'a new approval');
+    await again('C10', {refused: {reason: {rate_limited: {retry_after_ms: 900000}}, observed_at_ms: at}, retry_at_ms: later15}, ['The provider asks us to wait', 'You can try again from'], {phase: 'approved'});
+    check([...document.querySelectorAll('#m16-order button')].at(-1).disabled && !/by itself/.test(q('#m16-order').innerText), 'the time is named and nothing goes on by itself');
+  },
+
+  // A place on the relay that was found free serves one order.
+  async rentalNextOrder({open, world, account, invoice, endpoint, orderSmall, later, send, report, says}) {
+    account();
+    await open();
+    await orderSmall();
+    const contact = {phase: 'first_contact', approval: null, machines: [{machine: 'server-1', vendor_id: 'v1'}]};
+    world.advance = ({relay}) => {
+      if (relay?.registered) return {phase: 'pinned', target: {...endpoint, pin: 'SHA256:' + 'A'.repeat(43)}};
+      if (!relay?.checked) return {phase: 'relay_check', pass: 'pass-1'};
+      world.status = {...world.status, ...contact};
+      send(report({poc_targets: [{...endpoint, pin: 'SHA256:' + 'A'.repeat(43)}]}));
+      return {phase: 'relay_registration', pass: 'pass-1', endpoint};
+    };
+    await later();
+    workspace.go('home');
+    world.pass = {...world.pass, remaining: 0};
+    world.advance = ({relay}) => (relay?.checked ? invoice() : {phase: 'relay_check', pass: 'pass-1'});
+    await orderSmall();
+    says('Your relay pass has no free place');
+  },
+  // A payment request that was refused stays refused until the person asks for a new one.
+  async rentalPaymentRefused({open, check, asks, press, says, account, invoice, orderSmall, comeBack}) {
+    account();
+    await open();
+    await orderSmall();
+    await comeBack(ask => (ask.another_deposit ? invoice() : {refused: {reason: {rate_limited: {retry_after_ms: 1}}, observed_at_ms: Date.now() - 1000}}), {phase: 'funding'});
+    says('You can try again now.');
+    await press('Try again');
+    check(asks('advance').at(-1).another_deposit === true, 'a new payment request');
+    says('11,000 sats');
+    // A refused order is not a payment request.
+    await comeBack({refused: {reason: {rate_limited: {retry_after_ms: 1}}, observed_at_ms: Date.now() - 1000}}, {phase: 'refused'});
+    await press('Try again');
+    check(asks('advance').at(-1).another_deposit === undefined, 'the order itself is asked about again');
+  },
+  // A wait for which the provider names no time ends too, and nothing is asked before.
+  async rentalWait({q, open, check, asks, says, account, orderSmall, comeBack, settled}) {
+    account();
+    await open();
+    await orderSmall();
+    const at = Date.now(), clock = Date.now;
+    await comeBack({phase: 'no_network'});
+    await comeBack({phase: 'rate_limited', retry_after_ms: null, retry_at_ms: null}, {phase: 'operation'});
+    const retry = () => [...document.querySelectorAll('#m16-order button')].at(-1);
+    check(retry().disabled, 'a wait first');
+    const asked = asks('advance').length;
+    await comeBack({phase: 'operation', operation: {id: 'o1'}});
+    check(asks('advance').length === asked, 'coming back asks nothing before the time');
+    Date.now = () => at + 62000;
+    q('#tau-provider-offer').dispatchEvent(new Event('input'));
+    await settled();
+    says('You can try again now.');
+    check(!retry().disabled, 'the wait is over');
+    Date.now = clock;
+  },
+  // A recovery code whose answer was lost, was used already, or opens another balance.
+  async rentalRecovery({q, open, tap, check, serve, says, press, world, account, cards, asks}) {
+    account();
+    world.missing = {phase: 'recovery_unanswered'};
+    await open();
+    tap('#m2-new');
+    await serve();
+    says('Your balance is not open yet');
+    q('#m16-reopen-code').value = 'pvd_r_code';
+    world.answers = {restore: () => ({phase: 'recovery_other_balance'})};
+    await press('Open balance');
+    says('This code belongs to another balance.');
+    world.answers = {restore: () => ({phase: 'recovery_replaced'})};
+    await press('Open balance');
+    says('Enter your recovery code once more');
+    check(q('#m16-reopen-code').value === 'pvd_r_code', 'the same code again');
+    world.missing = undefined;
+    world.answers = {restore: () => ({restored: true})};
+    await press('Open balance');
+    check(asks('restore').length === 3 && cards().length === 2, 'the balance is open');
+  },
+  // After a reload the lost order itself says which size it was for.
+  async rentalOrderAgain({open, expect, press, says, world, account, offer, serve}) {
+    account({phase: 'order_not_found', approval: {offer: offer('small', 2, 4, 40), region: 'nbg1', machine: 'server-1', relay: 'wss://relay.example/', max_commitment_sats: 11000}});
+    world.advance = {phase: 'order_not_found', order_key: 'k1', observed_at_ms: Date.now()};
+    await open();
+    await serve();
+    await press('Order again');
+    expect('rent-confirm', 'the same size');
+    says('At most 11,000 sats');
+  },
+  // A relay of one's own: its address is typed on this review, and the first provider's review has its field back.
+  async rentalOwnRelay({q, open, tap, expect, check, serve, press, asks, account, cards, tick, visible, shot}) {
+    account();
+    await open();
+    tap('#m2-new');
+    await serve();
+    tap(cards()[0]);
+    await press('Continue');
+    q('#tau-pass-mode').value = 'manual';
+    q('#tau-pass-mode').dispatchEvent(new Event('change', {bubbles: true}));
+    await serve();
+    check(visible(q('#tau-provider-relay')) && visible(q('#tau-provider-relay-guidance')), 'the address and what it needs');
+    expect('rent-confirm', 'a relay of one’s own');
+    await shot('A2-relay');
+    q('#tau-provider-relay').value = 'wss://mine.example/';
+    q('#tau-provider-relay').dispatchEvent(new Event('change', {bubbles: true}));
+    await serve();
+    check(!/relay pass/.test(q('#m16-review').innerText), 'a relay of one’s own takes no pass');
+    tick();
+    await press('Approve and pay');
+    check(asks('approve')[0].plan.relay === 'wss://mine.example/', 'the typed relay is approved');
+    check(q('#tau-provider-approval-form').contains(q('#tau-provider-relay')) && q('#tau-provider-approval-form').contains(q('#tau-provider-relay-guidance')), 'the other review has its field again');
+  },
+  // A stop says what is true: about the balance, the server and the request.
+  async rentalStops({open, check, says, seen, account, orderSmall, comeBack, world}) {
+    account();
+    world.balance = {available_sats: 0};
+    await open();
+    await orderSmall();
+    await comeBack({refused: {reason: 'sold_out', observed_at_ms: 1}}, {phase: 'refused'});
+    check(!/in your balance/.test(seen()), 'an empty balance holds nothing');
+    says('Your balance is empty.');
+    await comeBack(() => ({phase: 'failed', operation: {id: 'o1', failure: 'other', machine_id: 'v9'}}), {phase: 'operation'});
+    says('The provider names a server for this order: v9.');
+    check(!/Nothing was bought/.test(seen()), 'there may be a server');
+    await comeBack({refused: {reason: 'invalid_request', observed_at_ms: 1}}, {phase: 'approved'});
+    for (const text of ['The provider refused this request', 'Choose another server', 'Copy details for the provider']) says(text);
+    await comeBack({phase: 'not_activated', activation_minimum_sats: 5000}, {phase: 'approved'});
+    check(!/on its way/.test(seen()), 'a stop is no progress');
+    says('Farseed does not know this answer');
+  },
+  // ARC-30: the smallest first payment, on the review and beside the invoice.
+  async rentalSmallestPayment({open, says, orderSmall, world, account, cards, press, tap, serve}) {
+    account();
+    world.balance = {available_sats: 0, activation_minimum_sats: 5000};
+    // Without a number there is nothing to pay yet.
+    world.missing = {phase: 'not_activated', activation_minimum_sats: null};
+    await open();
+    tap('#m2-new');
+    await serve();
+    says('The provider does not answer');
+    world.missing = undefined;
+    await press('Try again');
+    cards()[0].click();
+    await press('Continue');
+    says('The smallest payment that opens your balance is 5,000 sats.');
+    tap('#m4-back');
+    await serve();
+    workspace.go('home');
+    await orderSmall();
+    says('The smallest first payment here is 5,000 sats.');
   },
 
   // Both providers on one page: one choice, and each review names the other's open order.

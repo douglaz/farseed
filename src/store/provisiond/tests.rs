@@ -583,9 +583,13 @@ fn provisiond_credential_mint_repeats_after_reload_and_waits_for_a_new_press() {
         block_on(store.provisiond_restore(api, ORIGIN, &recovery))
     };
     api.replies.push_back(None);
-    assert!(restore(&mut store, &mut api).is_err());
+    assert_eq!(
+        restore(&mut store, &mut api),
+        Err(RECOVERY_UNANSWERED.into())
+    );
     let mut store = reopen(&store);
-    assert!(store.spending_account(ORIGIN).is_err());
+    let read = block_on(store.provisiond_read(&mut api, ORIGIN, Read::Balance));
+    assert_eq!(read, Err(RECOVERY_UNANSWERED.into()));
     api.reply(
         409,
         json!({"error":{"kind":"conflict","details":{"reason":"credential_already_replaced"}}}),
@@ -597,13 +601,14 @@ fn provisiond_credential_mint_repeats_after_reload_and_waits_for_a_new_press() {
         json!({"error":{"kind":"conflict","message":"already replaced",
         "retryable":false,"details":{"reason":"credential_already_replaced"}}}),
     );
-    assert!(restore(&mut store, &mut api).is_err());
+    assert_eq!(restore(&mut store, &mut api), Err(RECOVERY_REPLACED.into()));
     assert_eq!(api.requests.len(), 3);
     assert_eq!(api.requests[0], api.requests[1]);
     assert_eq!(api.requests[1], api.requests[2]);
 
     let mut store = reopen(&store);
-    assert!(store.spending_account(ORIGIN).is_err());
+    let read = block_on(store.provisiond_read(&mut api, ORIGIN, Read::Balance));
+    assert_eq!(read, Err(RECOVERY_REPLACED.into()));
     api.reply(
         200,
         json!({"spending_token":format!("pvd_s_{}", "c".repeat(64)),"credential_generation":1}),

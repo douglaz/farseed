@@ -591,6 +591,11 @@ pub(crate) struct BalanceObserved {
 pub(crate) const INVITATION_REFUSED: &str = "invitation_refused";
 pub(crate) const ENROLMENT_UNKNOWN: &str = "enrolment_unknown";
 pub(crate) const RECOVERY_REJECTED: &str = "recovery_rejected";
+/// The answer to a replacement was lost: the same recovery credential asks about it again.
+pub(crate) const RECOVERY_UNANSWERED: &str = "recovery_unanswered";
+/// The old credential is replaced: the same recovery credential issues a new one.
+pub(crate) const RECOVERY_REPLACED: &str = "recovery_replaced";
+pub(crate) const RECOVERY_OTHER_BALANCE: &str = "recovery_other_balance";
 
 impl<S: Storage> Store<S> {
     fn check_balance_account(&self, account: &BalanceAccount) -> Result<(), String> {
@@ -783,10 +788,11 @@ impl<S: Storage> Store<S> {
     fn spending_account(&self, origin: &str) -> Result<&BalanceAccount, String> {
         if let Some(mint) = self.provisiond_mints.get(origin) {
             return Err(if mint.already_replaced {
-                "Balance access is unavailable. The vendor confirmed that the old credential was replaced."
+                RECOVERY_REPLACED
             } else {
-                "Balance access is unavailable. The old credential's state is unknown until replacement is confirmed."
-            }.into());
+                RECOVERY_UNANSWERED
+            }
+            .into());
         }
         self.balance_account(origin).ok_or_else(|| REFUSED.into())
     }
@@ -985,7 +991,7 @@ impl<S: Storage> Store<S> {
                 .values()
                 .any(|mint| mint.origin != origin && mint.binding == binding)
         {
-            return Err("The recovery credential belongs to a different account or origin.".into());
+            return Err(RECOVERY_OTHER_BALANCE.into());
         }
         let first_send = self
             .provisiond_mints
@@ -1008,13 +1014,21 @@ impl<S: Storage> Store<S> {
             self.save_mint(mint.clone()).await?;
             mint
         };
-        let reply = transport.exchange(&origin, "/v1/recovery/revoke", Some("{}"), Some(recovery.text()), Some(&mint.key)).await
-            .ok_or("Credential replacement answer unavailable. Supply the same recovery credential to check this replacement.")?;
+        let reply = transport
+            .exchange(
+                &origin,
+                "/v1/recovery/revoke",
+                Some("{}"),
+                Some(recovery.text()),
+                Some(&mint.key),
+            )
+            .await
+            .ok_or(RECOVERY_UNANSWERED)?;
         let refusal = provisiond::recovery_refusal(&reply);
         if refusal == Some(provisiond::RecoveryRefusal::AlreadyReplaced) {
             mint.already_replaced = true;
             self.save_mint(mint).await?;
-            return Err("This replacement already happened. Supply the recovery credential again to issue a new credential.".into());
+            return Err(RECOVERY_REPLACED.into());
         }
         if refusal == Some(provisiond::RecoveryRefusal::Token) {
             mint.rejected = true;

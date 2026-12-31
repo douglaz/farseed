@@ -3,7 +3,8 @@ use super::*;
 use crate::poc::provisioning::provisiond::{Transport, WireReply, quote};
 use crate::store::provisiond::{
     Approval, CertificateIntroduction, DeleteApproval, ENROLMENT_UNKNOWN, Enrollment,
-    ExtendApproval, INVITATION_REFUSED, RECOVERY_REJECTED, Read, RelayStep,
+    ExtendApproval, INVITATION_REFUSED, RECOVERY_OTHER_BALANCE, RECOVERY_REJECTED,
+    RECOVERY_REPLACED, RECOVERY_UNANSWERED, Read, RelayStep,
 };
 
 thread_local! {
@@ -327,6 +328,18 @@ impl Transport for BrowserTransport {
 /// directly to that caller for one-time display, outside the normal store report.
 #[wasm_bindgen]
 pub async fn provisiond_request(origin: String, request: String) -> Result<String, String> {
+    answer(origin, request).await.or_else(|error| {
+        // Each of these has its own next step for the person.
+        matches!(
+            error.as_str(),
+            RECOVERY_REJECTED | RECOVERY_UNANSWERED | RECOVERY_REPLACED | RECOVERY_OTHER_BALANCE
+        )
+        .then(|| json!({"phase":error}).to_string())
+        .ok_or(error)
+    })
+}
+
+async fn answer(origin: String, request: String) -> Result<String, String> {
     let request = Zeroizing::new(request);
     let _active = Active::acquire()?;
     let origin = provider_origin(&origin)?;
@@ -397,14 +410,9 @@ pub async fn provisiond_request(origin: String, request: String) -> Result<Strin
         }
         Action::Restore { recovery } => {
             clear_for_account_change();
-            match store
+            store
                 .provisiond_restore(&mut api, &origin, &recovery.0)
-                .await
-            {
-                Ok(view) => view,
-                Err(error) if error == RECOVERY_REJECTED => json!({"phase":RECOVERY_REJECTED}),
-                Err(error) => return Err(error),
-            }
+                .await?
         }
         Action::Status => {
             let mut status = store.provisiond_status(&origin);
