@@ -208,6 +208,45 @@ export const rentalScenarios = {
   rentalIncomplete: rentalUnset,
   rentalUnusable: rentalUnset,
 
+  // Sizes sell out and come back within minutes: the list is read again on a press, and when it is old and entered again.
+  async rentalStock({q, tap, open, account, expect, check, serve, asks, says, cards, press, world, seen}) {
+    account();
+    await open();
+    tap('#m2-new');
+    await serve();
+    const both = world.offers, reads = () => asks('read').filter(ask => ask.request.read === 'offers').length, clock = Date.now;
+    const names = () => cards().map(card => JSON.parse(card.dataset.rentalCard)[0]).join(), chosen = () => q('[data-rental-card][aria-pressed="true"]')?.dataset.rentalCard;
+    try {
+      check(names() === 'small,large' && reads() === 1, 'the sizes, read once');
+      tap(cards()[1]);
+      await serve();
+      world.offers = [{...both[0], image: 'debian-13'}];
+      await press('Look again');
+      check(names() === 'large' && chosen()?.includes('large'), 'the other size is gone, the choice stays');
+      check(seen().includes('Debian') && !seen().includes('Ubuntu'), 'the new system is named');
+      world.offers = [both[1]];
+      await press('Look again');
+      check(names() === 'small' && !chosen(), 'the choice has sold out');
+      says('This size is not for sale right now.');
+      world.offers = both;
+      await press('Look again');
+      check(names() === 'small,large' && !seen().includes('This size is not for sale'), 'the size is back');
+      // The list is entered again: soon after, and when it is old.
+      const again = async () => {
+        tap('#m4-back');
+        await serve();
+        expect('home', 'the list is left');
+        const before = reads();
+        tap('#m2-new');
+        await serve();
+        return reads() - before;
+      };
+      check(await again() === 0, 'a fresh list is not read again');
+      Date.now = () => clock() + 61000;
+      check(await again() === 1 && names() === 'small,large', 'an old list is read again');
+    } finally { Date.now = clock; }
+  },
+
   // The way of a first rental: code, size, review, recovery code, payment, order, relay, first contact, setup.
   async rentalFirst({q, open, tap, expect, check, serve, asks, says, cards, press, later, world, tick, invoice, endpoint, report, send, message, posted, visible, shot, seen, settled}) {
     await open();

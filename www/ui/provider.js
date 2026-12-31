@@ -10,6 +10,8 @@ const LOGIN_USER = 'root';
 // How long the relay's word that the pass has a free place counts as fresh.
 const RELAY_FRESH_MS = 60000;
 const ANSWER_LIMIT_MS = 120000;
+// How long a list of offers counts as fresh when its screen is entered again.
+const LIST_FRESH_MS = 60000;
 // How long to wait before asking again. An answer that is not here waits for a press.
 const PACE = {paying: 15000, ordered: 5000, contact: 3000, unknown: 15000};
 
@@ -63,6 +65,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   let cards = [];
   let missing;
   let listed = false;
+  let listedAt = 0;
   // The balance is read once at each visit to the list: which visit, still to do, and the visit it was read for.
   let visit = 0;
   let due = false;
@@ -357,6 +360,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
 
   // The sizes that can be bought now, cheapest first.
   async function load() {
+    listedAt = Date.now();
     const got = await ask('read', {request: {read: 'offers', provider: settings.account}, ...(pending && {enrollment_id: pending})});
     if (got.dropped) return;
     const found = [];
@@ -374,6 +378,12 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     if (!cards.some(card => card.key === chosen)) chosen = undefined;
     // An answer about the account changes what the vault knows of it.
     if (missing) await readStatus();
+  }
+  // Sizes sell out and come back within minutes.
+  async function lookAgain() {
+    const had = chosen;
+    await load();
+    if (had && !chosen) note = 'This size is not for sale right now.';
   }
   const canList = () => Boolean(settings && ready && (pending || (status.account && !status.closed)));
   // Back to the sizes, with the order left as it is until another one is approved.
@@ -808,7 +818,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     document.body.dataset.rental = otherOpen() ? 'only' : picked ? 'chosen' : shown.length ? 'beside' : '';
     const bar = shown.length > 0 && Boolean(picked || !others);
     const text = typeof note === 'string' ? note : '';
-    paint(slots.shop, [scene, minimum, note, chosen, bar, settled, listed, empty, others, canList(), Boolean(status.account), shown.map(card => [card.key, card.total, card.offer.size])], () => {
+    paint(slots.shop, [scene, minimum, note, chosen, bar, settled, listed, empty, others, canList(), Boolean(status.account), shown.map(card => [card.key, card.total, card.offer.size, card.offer.image])], () => {
       if (text) el(slots.shop, 'p', text).setAttribute('role', 'status');
       if (!settled) {
         const box = el(slots.shop, 'section', '', 'step');
@@ -849,6 +859,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         el(node, 'span', `${sats(card.total)} sats for 30 days`);
         node.addEventListener('click', () => pick(card.key));
       }
+      if (shown.length) button(slots.shop, 'Look again', lookAgain);
       if (bar) button(el(slots.shop, 'div', '', 'sticky-cta'), 'Continue', () => picked ? review(picked) : void (note = 'Choose a server size first.'), {name: 'primary'});
     });
     // It comes late, so it fills a line that is there already: nothing moves under the finger, and the focus stays.
@@ -1081,7 +1092,11 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     if (screen === 'shop' && chosen && id('tau-provider-offer').value) chosen = undefined;
     for (const slot of ['shop', 'review', 'approval', 'order']) {
       const on = screen === slot || (slot === 'approval' && screen === 'review');
-      if (slot === 'shop' && on && slots.shop.hidden) { due = true; visit++; }
+      if (slot === 'shop' && on && slots.shop.hidden) {
+        due = true;
+        visit++;
+        if (Date.now() - listedAt > LIST_FRESH_MS && quiet < Date.now()) listed = false;
+      }
       slots[slot].hidden = !on;
       if (!on && painted.has(slots[slot])) { painted.delete(slots[slot]); slots[slot].replaceChildren(); }
     }
