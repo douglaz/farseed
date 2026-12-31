@@ -591,7 +591,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     const {session, task: latest, tasks} = work(name);
     const isBundle = task => guidedGoalMode(task?.goal) === 'bundle' && guidedGoalTools(task?.goal).length > 0;
     const task = session ? latest : tasks.find(isBundle);
-    if (!target(name) || !isBundle(task) || task.verdict?.startsWith('Delivered (')) return;
+    // A server that its provider deleted or switched off has nothing to finish.
+    if (!target(name) || rental?.label(name) || !isBundle(task) || task.verdict?.startsWith('Delivered (')) return;
     if (rollbackBars(name) || task.creation_rank < points.get(name)?.reverted_before) return;
     if (session && !task.verdict && task.status !== 'abandoned') {
       if (awaitsDecision(task, session) || !describeWork({session, task}, report)?.needs) return;

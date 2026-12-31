@@ -1390,6 +1390,20 @@ export const rentalScenarios = {
     }
   },
 
+  // The setup of a server that the provider deleted is not called unfinished on the first screens.
+  async rentalDeletedSetup({q, open, check, says, world, owned, running, openServer, serve, visible}) {
+    const goal = 'Install and configure these selected tools on this machine: Hermes, Codex.\nStep 1 (Pre-change restore point): Verified restore point 20261222T230000Z-a1b2c3d4 was saved on this server before this change; keep it untouched.';
+    await open(owned({sessions: [], tasks: [{id: 't1', revision: 3, machine: 'server-1', start_session: 's1', status: 'paused', pause_reason: 'Stopped.', goal, requests: 0, steps: 1,
+      limits: {requests: 100, steps: 200}, completed: [], verification: [], cycle_timings: []}]}));
+    await openServer(running());
+    const home = async () => { workspace.go('home'); await serve(); };
+    await home();
+    check(visible(q('#m15-work')) && q('#m15-work-state').textContent === 'The setup of server-1 is not finished.', 'a server that runs');
+    await openServer(running({phase: 'gone'}, {state: 'deleted', end_reason: 'customer'}));
+    says('You deleted it.');
+    await home();
+    check(!visible(q('#m15-work')), `a server that is gone: ${q('#m15-work').innerText}`);
+  },
   // STA-24: a command without a result holds more time and the deletion back, until the person goes on without it.
   async rentalOpenCommand({q, open, check, asks, says, seen, press, send, report, serve, world, owned, running, openServer, visible, shot}) {
     const waits = (...calls) => ({extension: {phase: 'extension_waiting_for_command', waiting_for_commands: calls.map(call => ({call, kind: 'exec'}))}});
