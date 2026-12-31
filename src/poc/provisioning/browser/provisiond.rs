@@ -353,12 +353,10 @@ async fn answer(origin: String, request: String) -> Result<String, String> {
     let local = crate::worker::local();
     let mut local = local.lock().await;
     api.0.check()?;
-    if !VISIBLE.get()
-        || local.dispatch_refusal().is_some()
-        || crate::poc::inference::response_pending()
-    {
+    if !VISIBLE.get() || local.dispatch_refusal().is_some() {
         return Err(REFUSED.into());
     }
+    crate::poc::inference::provider_entry_ready()?;
     let store = local.store().ok_or(REFUSED)?;
     let view = match action {
         Action::Enrol {

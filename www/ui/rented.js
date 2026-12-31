@@ -1,7 +1,9 @@
 // A server that is paid from a prepaid balance: until when it is paid, more time, and its deletion.
 // The worker decides whether anything is sent, and never sends an open request twice.
 const MORE_SECONDS = 30 * 86400;
-const RENTED_PACE = {moving: 5000, open: 15000, paying: 15000};
+const RENTED_PACE = {moving: 5000, open: 15000, paying: 15000, working: 5000};
+// The engine asks no provider while a command runs on a server (`PROVIDER_ENTRY_PENDING`, src/poc/inference/response.rs).
+const WORKING = 'Provider account entry refused: command response pending; retry after it completes.';
 
 export function createRented({ask, background, readStatus, recoveryField, unkept, drawKeep, el, button: pressed, copyButton, paint, slots, workspace, showInvoice, kind: kindOf, trouble, drawTrouble: drawScene, quiet, said, waiting,
   settings, vault, sats, bytes, clock}) {
@@ -60,7 +62,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   // ---- What is under way at the provider, one word for each screen.
   function state(view) {
     if (!view) return undefined;
-    if (view.phase === 'gone') return 'gone';
+    if (['gone', 'working'].includes(view.phase)) return view.phase;
     const {deletion, extension} = view;
     if (view.phase === 'deletion_accepted') return 'deleting';
     if (['deletion_unknown', 'deletion_not_found', 'deletion_failed', 'delete_refused'].includes(deletion?.phase)) return deletion.phase;
@@ -72,7 +74,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   // A server that the provider shows, with no deletion or extension that waits for the person.
   const plain = view => ['creating', 'running', 'stopped', 'failed', 'grace'].includes(state(view));
   // What is moving is read again by itself, and a server that is kept for a short time once at its end.
-  const pace = view => ['deleting', 'extension_reviving', 'creating'].includes(state(view)) ? RENTED_PACE.moving
+  const pace = view => ['deleting', 'extension_reviving', 'creating'].includes(state(view)) ? RENTED_PACE.moving : state(view) === 'working' ? RENTED_PACE.working
     : state(view) === 'deletion_unknown' ? RENTED_PACE.open : graceEnd(view) > Date.now() ? Math.min(graceEnd(view) - Date.now() + 1000, 0x7fffffff) : undefined;
 
   // One line for a server that cannot be worked on now. Its page then shows nothing but the rental.
@@ -100,14 +102,12 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   async function read({machine}) {
     const view = await ask('machine_status', {machine});
     if (view.dropped) return;
-    // What was read stays on the screen while the provider wants fewer questions.
-    const wait = view.phase === 'rate_limited' && !['silent', undefined].includes(state(seen.get(machine)));
-    if (!wait) {
-      seen.set(machine, view.error ? {phase: 'silent'} : view);
-      if (machine === here.machine) here.renew = false;
-    }
+    // What was read stays on the screen while the provider wants fewer questions, and while a command runs.
+    const works = view.error === WORKING, wait = (works || view.phase === 'rate_limited') && !['silent', 'working', undefined].includes(state(seen.get(machine)));
+    if (!wait) seen.set(machine, view.error ? {phase: works ? 'working' : 'silent'} : view);
+    if (machine === here.machine) here.renew = works ? 'working' : wait && here.renew;
     if (view.phase === 'gone') await readStatus();
-    if (machine === here.machine) again(wait ? 0 : pace(got()), read);
+    if (machine === here.machine) again(works ? RENTED_PACE.working : wait ? 0 : pace(got()), read);
     return wait ? undefined : seen.get(machine);
   }
   // Each server once after the vault opens, so that Home can say that a paid time is over.
@@ -122,6 +122,12 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     }
   }
 
+  // A command runs: the same question again when it is over.
+  function working(at, act) {
+    at.renew = !at.paid && 'working';
+    again(RENTED_PACE.working, act);
+  }
+
   // ---- More time.
   async function open(job, more) {
     const at = enter(here.machine, job, more);
@@ -134,15 +140,18 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   async function askPrice(at) {
     at.price = undefined;
     const restored = rental(at.machine), view = await read(at);
+    if (at.renew) return again(RENTED_PACE.working, askPrice);
     if (quiet()) { at.price = {answer: {phase: 'rate_limited', retry_at_ms: Date.now() + quiet()}}; return; }
     const balance = await step(at, 'read', {request: {read: 'balance'}});
     if (balance.dropped) return;
+    if (balance.error === WORKING) return working(at, askPrice);
     // Nobody pays into a balance that is closed or opened elsewhere.
     if (['closed', 'credential_rejected', 'rate_limited'].includes(balance.phase)) { at.price = {answer: balance}; return; }
     // After a restore the approval names the paid time: without a read that answered there is none.
     if (restored && !view?.machine_read_at_ms) return view?.phase === 'unknown' ? back() : void (at.price = {answer: {phase: 'no_network'}});
     const answer = await step(at, 'extension_price', {machine: at.machine, additional_seconds: MORE_SECONDS});
     if (answer.dropped) return;
+    if (answer.error === WORKING) return working(at, askPrice);
     const waits = answer.phase === 'extension_waiting_for_command';
     if (waits) held = at.machine;
     if (answer.error || waits) return back(answer, () => 'Farseed could not ask for the price. Nothing was approved.');
@@ -167,6 +176,9 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     at.going = true;
     const answer = await step(at, 'advance_extension', {machine: at.machine, ...extra});
     if (answer.dropped) return;
+    // Nothing was sent. An invoice stays on the screen meanwhile.
+    if (answer.error === WORKING) return working(at, () => pay(at, extra, first));
+    at.renew = false;
     if (first && answer.phase === 'extension_needs_funding') return pay(at, {another_deposit: true});
     if (answer.phase === 'rate_limited' && at.paid && kind(at.paid) === 'paying') return again(RENTED_PACE.paying, pay);
     if (answer.phase === 'extension_waiting_for_command') held = at.machine;
@@ -224,6 +236,14 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     const list = el(box, 'dl');
     for (const [term, value] of rows) { el(list, 'dt', term); el(list, 'dd', value); }
   }
+  const busy = ['Farseed is working on this server', 'Your balance and more time come back here when it is done.'];
+  // Nothing can be pressed on these screens before the next read.
+  function drawWait(parent) {
+    if (here.renew !== 'working') return el(parent, 'p', 'Asking the provider…', 'step').setAttribute('role', 'status');
+    const box = el(parent, 'section', '', 'step');
+    el(box, 'h2', busy[0]);
+    el(box, 'p', busy[1]);
+  }
   function pill(box, text, tone) {
     el(el(box, 'p'), 'span', text, 'pill').dataset.tone = tone;
   }
@@ -243,6 +263,9 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
       case 'gone':
         scene('This server is gone', ended[server.end_reason] ?? 'The provider ended it. It gave no reason we know.', `Your balance: ${money(view)}.`);
         if (!vault().report.restored) button(box, 'Choose a new server', () => workspace.browseRentals(), {name: 'primary'});
+        return;
+      case 'working':
+        scene(...busy);
         return;
       case 'deleting':
         scene('The server is being deleted', 'Farseed does not connect to it any more. What you paid for and did not use goes back into your balance.');
@@ -484,7 +507,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
       const text = job === 'delete' ? `Delete ${machine}?` : paid && kind(paid) === 'paying' ? 'Pay for 30 more days' : 'Add 30 days';
       if (title.textContent !== text) title.textContent = text;
       paint(slots.job, [machine, job, price, paid, here.note, here.renew, said(), got()?.standing_modes, holds(machine), vendorId(machine), savedHere(machine), left <= 0, paid && kind(paid), waiting(paid ?? price?.answer), unkept()], () => {
-        if (here.renew) el(slots.job, 'p', 'Asking the provider…', 'step').setAttribute('role', 'status');
+        if (here.renew) drawWait(slots.job);
         else (job === 'delete' ? drawDelete : drawTime)(slots.job);
       });
     }

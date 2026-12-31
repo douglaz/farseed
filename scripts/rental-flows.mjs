@@ -655,6 +655,36 @@ export const rentalScenarios = {
     await press('Delete server');
     check(asks('delete').length === 1 && asks('delete')[0].approval.modes.length === 0, 'the deletion names what stands');
   },
+  // While a command runs on a server the engine asks no provider, and says so. A provider that does not answer is another thing.
+  async rentalWorking({q, open, check, asks, says, seen, press, world, owned, running, openServer, invoice, later}) {
+    const error = 'Provider account entry refused: command response pending; retry after it completes.', words = 'Farseed is working on this server';
+    world.machine = {error};
+    await open(owned());
+    await openServer({error});
+    says(words);
+    says('Your balance and more time come back here when it is done.');
+    check(!seen().includes('does not answer') && !/Add time|Delete server/.test(q('#m16-server').innerText), 'the provider is not blamed, and nothing can be pressed');
+    world.machine = running();
+    await later();
+    says('4,000 sats');
+    // What was read stays while a later command runs. More time waits for its end, and then goes on by itself.
+    world.answers = {machine_status: () => ({error}), extension_price: () => ({error})};
+    await press('Add time');
+    says(words);
+    check(!/Approve/.test(q('#m16-job').innerText), 'no approval meanwhile');
+    world.answers = undefined;
+    await later();
+    says('At most 11,000 sats.');
+    // The payment that is shown stays.
+    world.more = invoice({id: 'd2', requested_sats: 7000});
+    await press('Approve and pay');
+    world.more = {error};
+    await later();
+    says('7,000 sats');
+    check(asks('approve_extension').length === 1 && window.putOff.length === 1, 'one approval, and it is asked about again');
+    await openServer({error: 'Provider response refused; saved identities remain unchanged.'});
+    check(!seen().includes(words), 'another refusal is not called work');
+  },
   // A stop says what is true: about the balance, the server and the request.
   async rentalStops({open, check, says, seen, account, orderSmall, comeBack, world}) {
     account();

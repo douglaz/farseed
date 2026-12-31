@@ -83,10 +83,8 @@ impl<S: Storage> Store<S> {
     ) -> Result<(), String> {
         self.provider_entry_ready(account.vendor(), origin)?;
         self.procurement_ready()?;
-        #[cfg(target_arch = "wasm32")]
-        if crate::poc::inference::response_pending() {
-            return Err("Provider account entry refused: command response pending; retry after it completes.".into());
-        }
+        #[cfg(any(target_arch = "wasm32", test))]
+        crate::poc::inference::provider_entry_ready()?;
         let normalized = provider_origin(origin)?;
         if !crate::poc::inference::safe(self, &json!([origin, normalized]), &[input]) {
             return Err("Provider origin contains protected or unscannable material.".into());

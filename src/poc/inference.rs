@@ -1635,7 +1635,7 @@ pub(crate) use browser::{
 #[cfg(any(target_arch = "wasm32", test))]
 mod response;
 #[cfg(any(target_arch = "wasm32", test))]
-pub(crate) use response::{CommandResponse, response_pending};
+pub(crate) use response::{CommandResponse, provider_entry_ready, response_pending};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod tests;

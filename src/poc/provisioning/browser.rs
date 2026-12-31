@@ -347,20 +347,22 @@ pub async fn provider_configure(bytes: js_sys::Uint8Array, origin: String) -> St
     bytes.fill(0, 0, bytes.length());
     let result = async {
         let _active = Active::acquire()?;
-        if crate::poc::inference::response_pending() {return Err("Provider account entry refused: command response pending; retry after it completes.".into());}
+        crate::poc::inference::provider_entry_ready()?;
         let continuation = crate::lifecycle::owner().continuation()?;
         let account = Account::parse(&secret)?;
         let local = crate::worker::local();
         let mut local = local.lock().await;
         continuation.check()?;
-        if crate::poc::inference::response_pending() {return Err("Provider account entry refused: command response pending; retry after it completes.".into());}
+        crate::poc::inference::provider_entry_ready()?;
         if local.dispatch_refusal().is_some() {
             return Err("Unlock before setting the provider account.".into());
         }
         let store = local
             .store()
             .ok_or("Unlock before setting the provider account.")?;
-        store.procurement_configure(&account, &secret, &origin).await?;
+        store
+            .procurement_configure(&account, &secret, &origin)
+            .await?;
         continuation.check()?;
         ACCOUNT.with_borrow_mut(|a| *a = Some(account));
         Ok::<(), String>(())
