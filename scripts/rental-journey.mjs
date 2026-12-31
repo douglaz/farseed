@@ -13,7 +13,7 @@ import {openPhone} from './lab-phone.mjs';
 const machine = 'my-server', passphrase = 'a long passphrase for the lab', phones = [], proved = [];
 const link = 'document.querySelector(\'a[href^="lightning:"]\')?.href';
 // `world`: who pays, where the server comes from, and how long each part may take.
-// `ordered`: the invoice of the order was handed over, so there may be a server that costs money.
+// `ordered`: the order was pressed, so there may be a server that costs money.
 // `halt`: ends the way from outside, when the script is stopped by hand or a browser ends.
 let world, front, relay, relayUrl, halt, ordered = false, step = 'start';
 const halted = new Promise((_, fail) => { halt = fail; });
@@ -56,12 +56,25 @@ const press = async (phone, what, seconds) => { await need(phone, what, seconds)
 const fill = async (phone, field, text) => { await need(phone, field); await phone.fill(field, text); };
 const read = (phone, selector) => phone.evaluate(`document.querySelector(${JSON.stringify(selector)}).textContent`);
 // Pays what the screen asks for, as a wallet that opens the link does, and waits until the provider has it.
-async function pay(phone, asked = () => {}) {
+async function pay(phone) {
   await need(phone, 'Open in wallet');
   const invoice = (await phone.evaluate(link)).slice('lightning:'.length);
   await world.pay(invoice);
-  asked();
   await waitFor(async () => await phone.evaluate(link) !== 'lightning:' + invoice, 'the payment did not arrive', world.patience.payment);
+}
+
+// The most that the screen asks to approve, before it is pressed.
+async function limitOn(phone) {
+  const [most, ...more] = new Set([...(await phone.text()).matchAll(/At most ([\d,]+) sats/g)].map(([, sats]) => Number(sats.replaceAll(',', ''))));
+  expect(most > 0 && !more.length, 'the screen names no single limit');
+  await world.limit?.(most);
+}
+// After an approval: an invoice, or none because the balance covers it. `done`: what the screen says then.
+async function payIfAsked(phone, done, seconds) {
+  await waitFor(async () => await phone.wait(done, 1) || await phone.wait('Open in wallet', 1), 'neither an invoice nor the next step came', 60);
+  if (await phone.wait(done, 1)) console.log('Nothing to pay: the balance covers it.');
+  else await pay(phone);
+  await need(phone, done, seconds);
 }
 
 async function newVault(phone, origin) {
@@ -95,6 +108,7 @@ async function openBalance(phone, invitation) {
   await phone.tap('Go to the payment of');
   await need(phone, '#m16-recovery');
   const recovery = await read(phone, '#m16-recovery');
+  await world.keep?.(recovery);
   await phone.tap('I saved it. Go to payment');
   await pay(phone);
   return recovery;
@@ -111,9 +125,10 @@ async function order(phone) {
   await fill(phone, '#tau-provider-relay', relayUrl);
   await phone.fill('#m16-machine', machine);
   for (const box of ['#m16-approve-charge', '#m16-approve-access']) await phone.tap(box);
+  await limitOn(phone);
+  ordered = true;
   await phone.tap('#m16-order-button');
-  await pay(phone, () => { ordered = true; });
-  await need(phone, /Your server is on its way/);
+  await payIfAsked(phone, /Your server is on its way/);
 }
 
 const until = async phone => Date.parse(/Paid until about\n([^\n]+)/.exec(await phone.text())?.[1]);
@@ -122,9 +137,11 @@ async function addTime(phone) {
   await need(phone, 'Add time');
   const before = await until(phone);
   await phone.tap('Add time');
-  await press(phone, 'Approve and pay');
-  await pay(phone);
-  await need(phone, /The provider confirmed the added time/, 60);
+  // The button says “Approve”, or “Approve and pay”.
+  await need(phone, 'Approve');
+  await limitOn(phone);
+  await phone.tap('Approve');
+  await payIfAsked(phone, /The provider confirmed the added time/, 60);
   // The date moves with the read that follows the confirmation.
   await waitFor(async () => { const days = (await until(phone) - before) / 86400000; return days > 28 && days < 32; }, 'the paid time did not move by 30 days');
 }

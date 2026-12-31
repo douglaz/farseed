@@ -2,17 +2,22 @@
 // when its owner has agreed: RUNDIR=/absolute/run node scripts/check-provisiond-real.mjs <settings.json>
 // The settings, in a private file: {"api": the provider's API on loopback, "account": its provider account,
 // "offer": the size and place to order, by the offer's id, "invitation_file", "invoice_file",
-// "max_first_sats": the most for the first payment, "max_sats": the most for all payments together}
+// "recovery_file": a new file for the recovery code of the balance, which stays,
+// "max_first_sats": the most for the first payment, "max_step_sats": the most that the order and each time
+// of 30 more days may ask to approve, "max_sats": the most for all payments together}
 // It pays nothing itself. It writes each invoice to `invoice_file`, prints the amount, and waits for the
-// payment. It stops before an invoice above one of the two limits. Whatever ends it, it deletes the server
+// payment. It stops before an approval or an invoice above its limit. Whatever ends it, it deletes the server
 // through the page, and its last line, “LAST: …”, says whether there is still one. Without that line, ask the
 // provider.
+import {existsSync} from 'node:fs';
 import {readFile, rm, writeFile} from 'node:fs/promises';
-import {expect} from './provisiond-lab.mjs';
+import {expect, run} from './provisiond-lab.mjs';
 import {journey} from './rental-journey.mjs';
 
-const {api, account, offer, invitation_file, invoice_file, max_first_sats, max_sats} = JSON.parse(await readFile(process.argv[2], 'utf8'));
-expect(/^http:\/\/127\.0\.0\.1:\d+$/.test(api) && account && /^[\w-]+$/.test(offer) && invitation_file && invoice_file && [max_first_sats, max_sats].every(most => Number.isSafeInteger(most) && most > 0), 'the settings are not complete');
+const {api, account, offer, invitation_file, invoice_file, recovery_file, max_first_sats, max_step_sats, max_sats} = JSON.parse(await readFile(process.argv[2], 'utf8'));
+expect(/^http:\/\/127\.0\.0\.1:\d+$/.test(api) && account && /^[\w-]+$/.test(offer) && invitation_file && invoice_file && recovery_file && [max_first_sats, max_step_sats, max_sats].every(most => Number.isSafeInteger(most) && most > 0), 'the settings are not complete');
+expect(!existsSync(recovery_file), 'the recovery file is there already: it may be the only way to an older balance');
+console.log(`${run} holds the vault. Keep it until the provider has confirmed that there is no server.`);
 let sum = 0;
 // BOLT11: the amount stands in the prefix, in parts of a bitcoin. One without an amount is refused.
 function satsOf(invoice) {
@@ -24,12 +29,18 @@ function satsOf(invoice) {
 await journey({
   api, account, offer, real: true, patience: {payment: 900, company: 900, setup: 2700},
   invitation: async () => (await readFile(invitation_file, 'utf8')).trim(),
+  keep: code => writeFile(recovery_file, code + '\n', {mode: 0o600, flag: 'wx'}),
+  limit(sats) {
+    expect(sats <= max_step_sats, `stopped before an approval of ${sats} sats, of at most ${max_step_sats}`);
+    console.log(`Approving at most ${sats} sats.`);
+  },
   async pay(invoice) {
     const sats = satsOf(invoice);
     expect(sum || sats <= max_first_sats, `stopped before the first invoice for ${sats} sats, of at most ${max_first_sats}`);
     expect(sum + sats <= max_sats, `stopped before an invoice for ${sats} sats: the sum would be ${sum + sats} of at most ${max_sats}`);
     sum += sats;
-    await writeFile(invoice_file, invoice, {mode: 0o600});
+    await rm(invoice_file, {force: true});
+    await writeFile(invoice_file, invoice, {mode: 0o600, flag: 'wx'});
     console.log(`PAY ${sats} sats now: the invoice is in the private file. All invoices so far: ${sum} sats.`);
   },
   stop: () => rm(invoice_file, {force: true}),
