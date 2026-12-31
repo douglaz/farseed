@@ -605,6 +605,28 @@ export const rentalScenarios = {
     tap('#m4-back');
     check(block.parentElement === home && !block.open && !q('#m13-relay-entry').textContent.includes('192.0.2.10'), 'the connect screen has its block back');
   },
+  // The balance still names the payment of the order. The first payment request for more time follows the approval by itself, once.
+  async rentalMoreTime({open, check, asks, says, seen, press, world, owned, running, openServer, invoice, later}) {
+    const more = () => asks('advance_extension').map(ask => Boolean(ask.another_deposit)).join();
+    await open(owned());
+    await openServer(running());
+    world.more = ask => (ask.another_deposit ? invoice({id: 'd2', requested_sats: 7000}) : {phase: 'extension_needs_funding', deposit_sats: 7000});
+    await press('Add time');
+    await press('Approve and pay');
+    check(!seen().includes('A part is still missing'), 'nothing was paid for this yet');
+    says('7,000 sats');
+    check(more() === 'false,true', `one approval, one request: ${more()}`);
+    // A payment that arrived for this and is too small: the rest is a press.
+    world.more = {phase: 'extension_needs_funding', deposit_sats: 2000};
+    await later();
+    says('A part is still missing');
+    check(more() === 'false,true,false', 'the rest is not asked for by itself');
+    await openServer(running());
+    await press('Add time');
+    await press('Approve and pay');
+    says('A part is still missing');
+    check(more().split('true').length === 2, `nor after a new approval: ${more()}`);
+  },
   // A stop says what is true: about the balance, the server and the request.
   async rentalStops({open, check, says, seen, account, orderSmall, comeBack, world}) {
     account();

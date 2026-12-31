@@ -12,6 +12,8 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   let here = {};
   // The server whose open command held more time back.
   let held;
+  // The server that a payment for more time was shown for, until that time is confirmed.
+  let begun;
   let timer;
   let turn;
 
@@ -150,27 +152,32 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     const answer = await step(at, 'approve_extension', {approval});
     if (answer.dropped) return;
     held = answer.phase === 'extension_waiting_for_command' ? at.machine : undefined;
-    if (answer.phase === 'extension_approved') return pay(at);
+    // The last payment that arrived belongs to something earlier, so the first request for this one needs no press.
+    const first = !at.paid && begun !== at.machine && [undefined, 'extension_accepted'].includes(got(at)?.extension?.phase);
+    if (answer.phase === 'extension_approved') return pay(at, {}, first);
     await back(answer, view => (!view || state(view) === 'silent' ? 'We do not know yet if more time was approved.'
       : plain(view) && !approved(view) ? 'Nothing was approved. Look at the server again before you press once more.' : ''));
   }
   // One step of the payment. The worker sends the request for more time once, when the balance covers it.
-  async function pay(at, extra = {}) {
+  async function pay(at, extra = {}, first = false) {
     at.going = true;
     const answer = await step(at, 'advance_extension', {machine: at.machine, ...extra});
     if (answer.dropped) return;
+    if (first && answer.phase === 'extension_needs_funding') return pay(at, {another_deposit: true});
     if (answer.phase === 'rate_limited' && at.paid && kind(at.paid) === 'paying') return again(RENTED_PACE.paying, pay);
     if (answer.phase === 'extension_waiting_for_command') held = at.machine;
     if (answer.error || answer.phase?.startsWith('extension_') && !['extension_needs_funding', 'extension_needs_fresh_read'].includes(answer.phase) || answer.phase === 'lost') {
       return back(answer, view => (view?.extension?.phase === 'extension_approved' && !approved(view) ? 'Your approval no longer matches this server. Approve again.' : ''));
     }
     at.paid = answer;
+    if (kind(answer) === 'paying') begun = at.machine;
     again(kind(answer) === 'paying' ? RENTED_PACE.paying : undefined, pay);
   }
   // Back on the server's page with what the provider says now. `words`: what an error means, before that
   // read and after it. Only the read shows whether anything was sent.
   async function back(answer = {}, words = () => '') {
     if (answer.phase === 'extension_refused') return refused(answer);
+    if (answer.phase === 'extension_accepted') begun = undefined;
     const at = enter(here.machine, undefined, {note: answer.error ? words() : answer.phase === 'extension_accepted' ? 'The provider confirmed the added time.' : ''});
     workspace.showRented(at.machine, 'machine-detail');
     const view = await read(at);
@@ -485,7 +492,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
       seen.clear();
       return !still(here) ? readAll() : here.job === 'time' ? open('time') : read(here);
     },
-    forget() { seen.clear(); held = undefined; enter(); },
+    forget() { seen.clear(); held = begun = undefined; enter(); },
     // A server that did not prove itself is given up from its order.
     giveUp(name) {
       enter(name);
