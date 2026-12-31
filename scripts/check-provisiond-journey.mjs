@@ -1,14 +1,19 @@
 // The journey of rental-journey.mjs in the lab. The provider, its ledger and its Lightning node on regtest
 // are the real programs (provisiond-lab.mjs); the hosting company is a stand-in, and the server is a
 // container that boots from the start data the company was given.
-// By hand, at the end of a stage: node scripts/check-provisiond-journey.mjs <provisiond checkout> <first port>
+// By hand, at the end of a stage: node scripts/check-provisiond-journey.mjs <provisiond checkout> <first port> [<paid-tcp-relay checkout>]
+// Without the last argument the relay is the person's own. With it, the person buys a pass from the relay
+// program that sells them.
 import {execFileSync, spawn} from 'node:child_process';
-import {readFile} from 'node:fs/promises';
+import {randomBytes} from 'node:crypto';
+import {mkdir, readFile, writeFile} from 'node:fs/promises';
+import {createServer, request} from 'node:https';
 import {join, resolve} from 'node:path';
-import {customer, data, localApi, operator, payRegtest, standIn, startLab, waitFor} from './provisiond-lab.mjs';
+import {customer, data, expect, firstPort, host, labEnv, listen, localApi, operator, passRelaySource, payRegtest, run, standIn, startLab, waitFor} from './provisiond-lab.mjs';
+import {reencode} from './lab-invoice.mjs';
 import {journey} from './rental-journey.mjs';
 
-let container;
+let container, passRelay;
 const quiet = {encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe']};
 const docker = (args, input) => execFileSync('docker', args, {...quiet, input});
 const companyServers = async () => (await localApi(standIn, '/inspect')).value.servers;
@@ -33,23 +38,90 @@ async function boot(userData) {
   return port;
 }
 
+// The relay program with two changes: it lets the lab's address through, which is one for examples, and it
+// reaches it where the file `reach` says. It sells with the lab's Lightning node.
+const relayPin = '2d7b9c31189558a46f55752cf53a6573e9a80820', reach = join(run, 'reach'), regtest = new Map();
+async function sellPasses(front) {
+  const at = name => join(run, 'pass-relay', name), listens = `${host}:${firstPort + 40}`;
+  for (const folder of ['', 'source', 'state', 'copies']) await mkdir(at(folder));
+  execFileSync('sh', ['-c', 'git -C "$1" archive "$2" | tar -x -C "$3"', 'sh', passRelaySource, relayPin, at('source')]);
+  for (const [file, from, to] of [
+    ['policy.rs', '"198.51.100.0/24",\n    "203.0.113.0/24"', '"203.0.113.0/24",\n    "203.0.113.0/24"'],
+    ['machine.rs', 'Box::pin(TcpStream::connect(address))', `Box::pin(async move {
+      let lab = std::fs::read_to_string(std::env::var("LAB_REACH").unwrap())?;
+      TcpStream::connect(lab.strip_prefix(&format!("{address} ")).ok_or(io::ErrorKind::HostUnreachable)?).await
+    })`]]) {
+    const path = at(`source/crates/relay/src/${file}`), text = await readFile(path, 'utf8');
+    expect(text.split(from).length === 2, `the relay's ${file} is not the one this script knows`);
+    await writeFile(path, text.replace(from, to));
+  }
+  const env = {...labEnv, CARGO_TARGET_DIR: join(process.env.RUNDIR, 'pass-relay-target'), SSL_CERT_FILE: front.certFile, LAB_REACH: reach};
+  execFileSync('cargo', ['build', '--locked', '-p', 'paid-tcp-relay'], {cwd: at('source'), env, stdio: 'inherit'});
+  // The page takes no regtest invoice, so it is shown one of the real network's form.
+  const secret = randomBytes(32), way = incoming => ({host, port: firstPort + 40, method: incoming.method, path: incoming.url, headers: incoming.headers, rejectUnauthorized: false});
+  const shop = createServer({cert: await readFile(front.certFile), key: await readFile(front.keyFile)}, (incoming, outgoing) => {
+    incoming.pipe(request(way(incoming), async reply => {
+      let text = '';
+      for await (const part of reply.setEncoding('utf8')) text += part;
+      text = text.replace(/lnbcrt[0-9a-z]+/, invoice => { const shown = reencode(invoice, secret); regtest.set(shown, invoice); return shown; });
+      outgoing.writeHead(reply.statusCode, {...reply.headers, 'content-length': Buffer.byteLength(text)}).end(text);
+    }).on('error', () => outgoing.destroy()));
+  }).on('upgrade', (incoming, socket) => {
+    request(way(incoming)).on('upgrade', (reply, tunnel, rest) => {
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\n${Object.entries(reply.headers).map(([name, value]) => `${name}: ${value}`).join('\r\n')}\r\n\r\n`);
+      socket.write(rest);
+      tunnel.on('error', () => socket.destroy()).pipe(socket).on('error', () => tunnel.destroy()).pipe(tunnel);
+    }).on('response', () => socket.destroy()).on('error', () => socket.destroy()).end();
+  });
+  const url = `wss://${host}:${await listen(shop)}/`, node = JSON.parse(await readFile(join(data, 'network/service/rail-lightning.json'), 'utf8'));
+  await writeFile(at('macaroon'), Buffer.from(await readFile(join(data, 'network/service/credentials/rail-lnd'), 'utf8'), 'hex'));
+  await writeFile(at('inventory'), JSON.stringify({valid_until: Math.floor(Date.now() / 1000) + 30 * 86400, own: ['192.0.2.1'], environment: ['192.0.2.0/24']}));
+  await writeFile(at('paid.toml'), `url = "${url}"
+listen = "${listens}"
+tls_cert = "${front.certFile}"
+tls_key = "${front.keyFile}"
+[paid]
+operator = "Lab Relay"
+price_sat = 5000
+sales_enabled = true
+allowed_ports = [22]
+state_dir = "${at('state')}"
+backup_dir = "${at('copies')}"
+inventory_file = "${at('inventory')}"
+readiness_listen = "${host}:${firstPort + 41}"
+lnd_host = "${host}"
+lnd_service_range = "127.0.0.0/8"
+lnd_port = ${node.address.split(':')[1]}
+lnd_tls_server_name = "${node.tls_server_name}"
+expected_node_pubkey = "${node.node_key}"
+certificate_file = "${node.certificate_file}"
+macaroon_file = "${at('macaroon')}"
+`);
+  const program = join(env.CARGO_TARGET_DIR, 'debug/paid-tcp-relay');
+  passRelay = spawn(program, ['serve', '--config', at('paid.toml')], {env, stdio: ['ignore', 'inherit', 'inherit']});
+  await waitFor(() => { try { return execFileSync(program, ['health', '--config', at('paid.toml'), '--probe', 'ready'], {...quiet, env}); } catch { return false; } }, 'the relay that sells passes is not ready');
+  return url;
+}
+
 await journey({
   api: customer, account: 'hetzner', offer: 'small', patience: {payment: 60, company: 60, setup: 420},
-  start: startLab, pay: payRegtest,
+  start: startLab, pay: invoice => payRegtest(regtest.get(invoice) ?? invoice), sellPasses: passRelaySource && sellPasses,
   invitation: async () => (await localApi(operator, '/v1/invitations', {}, (await readFile(join(data, 'service/operator-token'), 'utf8')).trim())).value.invitation_code,
   async server(walk) {
     const ordered = await waitFor(async () => (await companyServers()).at(-1), 'the order did not reach the hosting company');
     const port = await walk('the first boot from the start data', () => boot(ordered.user_data));
+    await writeFile(reach, `${ordered.public_net.ipv4.ip}:22 127.0.0.1:${port}`);
     return {target: `${ordered.public_net.ipv4.ip}:22`, address: `127.0.0.1:${port}`};
   },
   deleted: () => waitFor(async () => (await companyServers()).length === 0, 'the hosting company still has the server'),
-  stop: () => container?.stdin.end(),
+  stop: () => { container?.stdin.end(); passRelay?.kill(); },
   words: `
-Done beside the page: the invitation was made at the provider's operator interface, the relay's operator added the shown entry, and a wallet on regtest paid.
+Done beside the page: the invitation was made at the provider's operator interface, ${passRelaySource ? '' : 'the relay\'s operator added the shown entry, '}and a wallet on regtest paid.
 
 Not proved:
 - the hosting company and its first boot: both are stand-ins, and the server is a container
 - the installers of the tools: the container has offline stand-ins for them
-- a relay pass: the relay here is the person's own
+${passRelaySource ? '- that the relay reaches public addresses only: here it was told to reach the container'
+    : '- a relay pass: the relay here is the person\'s own'}
 - the way of the payments and of the relay through the internet`,
 });

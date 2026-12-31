@@ -15,10 +15,12 @@ export const host = '127.0.0.1';
 const work = process.env.RUNDIR;
 const source = process.argv[2];
 export const firstPort = Number(process.argv[3] ?? '25480');
+// Only the journey takes it: with it, the way goes through a relay that sells passes.
+export const passRelaySource = basename(process.argv[1]) === 'check-provisiond-journey.mjs' ? process.argv[4] : undefined;
 const served = resolve(dirname(fileURLToPath(import.meta.url)), '../dist/served');
 if (!work || !isAbsolute(work) || !source || !Number.isInteger(firstPort) ||
-    firstPort < 1024 || firstPort > 65500 || process.argv.length > 4) {
-  console.error(`Usage: RUNDIR=/absolute/run node scripts/${basename(process.argv[1])} /provider/source [first-port]`);
+    firstPort < 1024 || firstPort > 65500 || process.argv.length > (passRelaySource ? 5 : 4)) {
+  console.error(`Usage: RUNDIR=/absolute/run node scripts/${basename(process.argv[1])} /provider/source [first-port]${basename(process.argv[1]) === 'check-provisiond-journey.mjs' ? ' [/paid-tcp-relay/source]' : ''}`);
   process.exit(2);
 }
 process.umask(0o077);
@@ -125,7 +127,7 @@ export const payRegtest = invoice => {
     'pay-invoice',invoice], {cwd:checkout, env:labEnv, stdio:'ignore', timeout:60_000});
 };
 
-async function listen(server) {
+export async function listen(server) {
   servers.push(server);
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -139,7 +141,7 @@ export async function startFront(routed = {counts:new Map(), responses:new Map()
   const keyFile = join(run, 'loopback.key');
   const certFile = join(run, 'loopback.crt');
   execFileSync('openssl', ['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
-    '-subj','/CN=127.0.0.1','-addext','subjectAltName=IP:127.0.0.1',
+    '-subj','/CN=127.0.0.1','-addext','subjectAltName=IP:127.0.0.1','-addext','basicConstraints=critical,CA:FALSE',
     '-keyout',keyFile,'-out',certFile], {stdio:'ignore', env:labEnv});
   const cert = await readFile(certFile);
   const spki = new X509Certificate(cert).publicKey.export({type:'spki',format:'der'});

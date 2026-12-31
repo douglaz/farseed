@@ -114,15 +114,23 @@ async function openBalance(phone, invitation) {
   return recovery;
 }
 
-async function order(phone) {
+// The server, and the relay that reaches it: with a pass bought here, or the person's own.
+async function choose(phone) {
   // A provider shows what it sells only after the first payment.
   const card = `[data-rental-card^='["${world.offer}",']`;
   if (!await phone.wait(card, 40)) throw Error(`${world.offer} is not for sale now. Nothing was ordered; the first payment stays in the balance.`);
   await phone.tap(card);
   await phone.tap('Continue');
   await need(phone, '#tau-pass-mode');
-  await phone.fill('#tau-pass-mode', 'manual');
+  await phone.fill('#tau-pass-mode', world.sellPasses ? 'direct' : 'manual');
   await fill(phone, '#tau-provider-relay', relayUrl);
+  if (!world.sellPasses) return;
+  await press(phone, '#tau-pass-buy');
+  await need(phone, '#tau-pass-wallet');
+  await world.pay((await phone.evaluate(link)).slice('lightning:'.length));
+  await need(phone, /Your relay pass is paid and active until/, world.patience.payment);
+}
+async function order(phone) {
   await phone.fill('#m16-machine', machine);
   for (const box of ['#m16-approve-charge', '#m16-approve-access']) await phone.tap(box);
   await limitOn(phone);
@@ -244,13 +252,15 @@ export async function journey(given) {
       provisiond_origin: front.origin, provisiond_name: 'Lab Cloud', provisiond_terms: front.origin + '/terms', provisiond_contact: 'help@lab.example', provisiond_account: world.account})},
     {cert: await readFile(front.certFile), key: await readFile(front.keyFile)});
     await world.start?.();
-    await startRelay('79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798', '198.51.100.1:22', '127.0.0.1:9');
+    if (world.sellPasses) relayUrl = await world.sellPasses(front);
+    else await startRelay('79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798', '198.51.100.1:22', '127.0.0.1:9');
     const first = await newPhone('first');
     const words = await walk('a new vault, with its 12 words checked', () => newVault(first, origin));
     recovery = await walk('the invitation, the recovery code and the first payment', async () => openBalance(first, await world.invitation()));
+    await walk(world.sellPasses ? 'the server chosen, and a relay pass bought for it' : 'the server chosen, with a relay of one’s own', () => choose(first));
     await walk('the order and its payment', () => order(first));
     const server = await world.server?.(walk);
-    await walk('the relay entry of “Secure connection”, with this server’s address', async () => {
+    if (!world.sellPasses) await walk('the relay entry of “Secure connection”, with this server’s address', async () => {
       await need(first, '#m13-copy-relay-entry', world.patience.company);
       const entry = await read(first, '#m13-relay-entry'), target = /"([^"]+:22)"/.exec(entry)[1];
       expect(!server || server.target === target, 'the entry names another address');
