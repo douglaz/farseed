@@ -12,6 +12,7 @@ import {openPhone} from './lab-phone.mjs';
 
 const machine = 'my-server', passphrase = 'a long passphrase for the lab', phones = [], proved = [];
 // The link to the wallet, whatever its words are: they name the amount, but not for every invoice.
+const gone = /This server is gone/;
 const wallet = '[href^="lightning:"]', link = `[...document.querySelectorAll('${wallet}')].find(node => node.checkVisibility())?.href`;
 // `world`: who pays, where the server comes from, and how long each part may take.
 // `ordered`: the order was pressed, so there may be a server that costs money.
@@ -25,6 +26,7 @@ halted.catch(() => {});
 const hide = text => String(text).replace(/pvd_\w+|ln(?:bcrt|bc|tb)\w{20,}|(?!127\.0\.0\.1)\b(?:\d{1,3}\.){3}\d{1,3}\b|[0-9a-f]{32,}/g, 'CODE');
 // One step of the way: its name is what a failure reports, and what the end lists as proved.
 async function walk(text, act) {
+  goesOn();
   step = text;
   const at = Date.now(), got = await act();
   proved.push(text);
@@ -168,9 +170,16 @@ async function reopen(phone, recovery) {
   await phone.tap('Open balance');
   await need(phone, 'Add time');
 }
+// A deletion that is under way ends by itself. One that the provider did not carry out is approved again.
 async function deleteServer(phone) {
-  await press(phone, 'Give up this server');
-  await press(phone, 'Delete server');
+  const again = 'Delete it again', giveUp = 'Give up this server';
+  await waitFor(async () => await phone.wait(gone, 1) || await phone.wait(again, 1) || phone.wait(giveUp, 1), 'the page offers no deletion', world.patience.company);
+  if (await phone.wait(gone, 1)) return;
+  if (await phone.wait(again, 1)) await phone.tap(again);
+  else {
+    await phone.tap(giveUp);
+    await press(phone, 'Delete server');
+  }
   if (await phone.wait('[id^=m16-open]', 3)) {
     await phone.tap('[id^=m16-open]');
     await phone.tap('Go on without');
@@ -180,7 +189,8 @@ async function deleteServer(phone) {
 async function confirmDelete(phone) {
   await press(phone, '#m16-delete');
   await phone.tap('Delete server');
-  await need(phone, /This server is gone/, world.patience.company);
+  await waitFor(async () => await phone.wait(gone, 1) || phone.wait('Delete it again', 1), 'the server is not gone', world.patience.company);
+  await need(phone, gone, 1);
 }
 
 async function newPhone(name) {
@@ -211,7 +221,6 @@ const noOrder = 'the provider took no order, so there is no server.';
 // for the server. If it is still there, it is deleted from whatever state it is in. Returns what the last line
 // says, once there is no server.
 async function goneOrDeleted(phone, origin, recovery) {
-  const gone = /This server is gone/;
   await phone.open(origin + '/');
   await fill(phone, '#tau-passphrase', passphrase);
   await phone.tap('#tau-unlock');
@@ -272,6 +281,7 @@ export async function journey(given) {
       provisiond_origin: front.origin, provisiond_name: 'Lab Cloud', provisiond_terms: front.origin + '/terms', provisiond_contact: 'help@lab.example', provisiond_account: world.account})},
     {cert: await readFile(front.certFile), key: await readFile(front.keyFile)});
     await world.start?.();
+    goesOn();
     if (world.sellPasses) relayUrl = await world.sellPasses(front);
     else await startRelay('79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798', '198.51.100.1:22', '127.0.0.1:9');
     const first = await newPhone('first');
@@ -340,13 +350,16 @@ export async function journey(given) {
     });
     console.log(`\nProved, each step through the page:\n${proved.map(text => `- ${text}`).join('\n')}\n${world.words}`);
   };
+  const way = steps();
   try {
-    await Promise.race([steps(), halted]);
+    await Promise.race([way, halted]);
   } catch (error) {
     process.exitCode = 1;
     console.error(`FAIL at “${step}”:`, hide(error.stack ?? error));
   } finally {
     await lastWord(origin, recovery);
+    // What the way was still opening when it was stopped is closed too.
+    await Promise.race([way.catch(() => {}), delay(10_000)]);
     for (const phone of phones) await quit(phone);
     relay?.kill();
     await world.stop?.();

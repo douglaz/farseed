@@ -63,9 +63,10 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   let cards = [];
   let missing;
   let listed = false;
-  // The balance is read once at each visit to the list: still to do, and done.
+  // The balance is read once at each visit to the list: which visit, still to do, and the visit it was read for.
+  let visit = 0;
   let due = false;
-  let counted = false;
+  let counted = 0;
   // Why the list is empty: sold out, without prices, or nothing that fits.
   let empty;
   let chosen;
@@ -406,10 +407,11 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   }
   async function readBalance() {
     if (!status.account || status.closed || quiet > Date.now()) return;
+    const at = visit;
     const got = await ask('read', {request: {read: 'balance'}});
     if (got.dropped) return;
     balance = got;
-    counted = true;
+    counted = at;
     if (order && got.activation_minimum_sats > order.card.total) order.minimum = got.activation_minimum_sats;
     draw();
   }
@@ -851,7 +853,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     });
     // It comes late, so it fills a line that is there already: nothing moves under the finger, and the focus stays.
     const line = slots.shop.querySelector('[data-rental-balance]');
-    if (line) line.textContent = counted && money() ? `Balance at ${settings.name}: ${sats(money())} sats` : '\u00a0';
+    if (line) line.textContent = counted === visit && money() ? `Balance at ${settings.name}: ${sats(money())} sats` : '\u00a0';
   }
   function pick(key) {
     chosen = key;
@@ -1079,7 +1081,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     if (screen === 'shop' && chosen && id('tau-provider-offer').value) chosen = undefined;
     for (const slot of ['shop', 'review', 'approval', 'order']) {
       const on = screen === slot || (slot === 'approval' && screen === 'review');
-      if (slot === 'shop' && on && slots.shop.hidden) { due = true; counted = false; }
+      if (slot === 'shop' && on && slots.shop.hidden) { due = true; visit++; }
       slots[slot].hidden = !on;
       if (!on && painted.has(slots[slot])) { painted.delete(slots[slot]); slots[slot].replaceChildren(); }
     }
@@ -1087,7 +1089,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     if (screen === 'shop') {
       drawShop();
       if (canList() && !listed && !sent() && !busy && !stale && !document.hidden) {
-        due = counted = false;
+        due = false;
+        visit++;
         if (quiet > Date.now()) {
           missing = {phase: 'rate_limited', retry_at_ms: quiet};
           listed = true;

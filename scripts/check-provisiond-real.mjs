@@ -23,10 +23,11 @@ console.log(`${run} holds the vault. Keep it until the provider has confirmed th
 let sum = 0;
 // BOLT11: the amount stands in the prefix, in parts of a bitcoin. One without an amount is refused.
 function satsOf(invoice) {
-  const [, amount, unit] = /^ln(?:bcrt|bc)(\d+)([mun])1/.exec(invoice.slice(0, invoice.lastIndexOf('1') + 1)) ?? [];
-  const sats = Number(amount) * {m: 1e5, u: 100, n: 0.1}[unit];
-  expect(sats > 0, 'an invoice without a readable amount');
-  return Math.ceil(sats);
+  const [, amount, unit] = /^ln(?:bcrt|bc)(\d+)([munp]?)1$/.exec(invoice.slice(0, invoice.lastIndexOf('1') + 1)) ?? [];
+  // In parts of 10,000 to a sat, the smallest that an invoice can name.
+  const parts = Number(amount) * {'': 1e12, m: 1e9, u: 1e6, n: 1e3, p: 1}[unit];
+  expect(parts > 0, 'an invoice without a readable amount');
+  return Math.ceil(parts / 10_000);
 }
 await journey({
   api, account, offer, real: true, patience: {payment: 900, company: 900, setup: 2700},

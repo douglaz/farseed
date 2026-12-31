@@ -909,11 +909,16 @@ export const rentalScenarios = {
     await serve();
     says('Balance at Example Cloud: 300 sats');
     check(document.activeElement === cards().at(-1) && cards().at(-1).getBoundingClientRect().top === at, 'nothing moves');
-    // The next visit reads it again, also when the sizes are there already.
-    world.balance = {available_sats: 200};
-    workspace.go('home');
+    // The next visit reads it again, also when the sizes are there already. The answer to an earlier visit is not taken for it.
+    const visits = async () => { workspace.go('home'); await serve(); q('#m2-new').click(); await serve(); };
+    world.answers = {read: () => undefined};
+    await visits();
+    await visits();
+    message({provisiond: {request: posted().map(item => item.request?.provisiond).filter(item => item?.ask.request?.read === 'balance').at(-1).request, available_sats: 300}});
     await serve();
-    q('#m2-new').click();
+    check(cards().length && !/300 sats/.test(seen()), 'an answer to the visit before');
+    world.answers = {};
+    message({provisiond: {request: posted().map(item => item.request?.provisiond).filter(item => item?.ask.request?.read === 'balance').at(-1).request, available_sats: 200}});
     await serve();
     says('Balance at Example Cloud: 200 sats');
   },
