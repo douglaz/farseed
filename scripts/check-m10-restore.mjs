@@ -127,9 +127,9 @@ await withBundleLab('m10-restore', async lab => {
   assert.deepEqual(before.alpha, {health: 'Healthy', reach, tools: '6 AI tools verified · Hermes is the default assistant'});
   pass('a server behind the relay has its tools, and its open session ends from the button beside the reminder');
 
-  // 2. The storage note names no browser.
-  const note = await page.evaluate("({state: document.querySelector('#tau-persist').dataset.state, text: document.querySelector('#tau-persist').innerText})");
-  assert.ok(!note.text.includes('Chrome') && note.text.startsWith('Your browser'), note.text);
+  // 2. The storage note names no browser. Once storage is granted it stands in a closed fold, which has no innerText.
+  const note = await page.evaluate("({state: document.querySelector('#tau-persist').dataset.state, text: document.querySelector('#tau-persist').textContent})");
+  assert.ok(!note.text.includes('Chrome') && note.text.startsWith('Your browser'), `${note.state}: ${note.text}`);
   if (note.state === 'refused') {
     assert.ok(await shown('#tau-persist [data-persist-check]') && !(await page.evaluate("Boolean(document.querySelector('#tau-persist').closest('details'))")),
       'a refused storage request stays on Home with Check again');
