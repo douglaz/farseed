@@ -2578,6 +2578,28 @@ fn provisiond_late_order_can_go_back_to_its_relay() {
 }
 
 #[test]
+fn provisiond_deleted_server_takes_no_place_on_a_new_pass() {
+    let (mut store, mut api) = paid_order();
+    let endpoint = order_to_endpoint(&mut store, &mut api);
+    accept_certificate(&mut store, &endpoint);
+    block_on(store.host_certificate_removed("machine-a", 0)).unwrap();
+    assert_eq!(store.paid_v2_machines(), ["machine-a"]);
+    api.reply(
+        200,
+        json!({"id":MACHINE,"state":"deleted","public_ips":[],"provider_account":"lab",
+            "region":"reg","committed_sats":0,"end_reason":"customer"}),
+    );
+    balance(&mut api, 800);
+    block_on(store.provisiond_machine_status(&mut api, ORIGIN, "machine-a", 2000)).unwrap();
+    let mut store = reopen(&store);
+    assert!(store.poc_target("machine-a").is_some());
+    assert!(store.paid_v2_machines().is_empty());
+    stage_relay(&mut store, RELAYS[1]).unwrap();
+    switch_relay(&mut store, RELAYS[1]).unwrap();
+    assert!(store.paid_pass_renewal_blockers().is_empty());
+}
+
+#[test]
 fn provisiond_extension_of_a_deleted_server_is_over_unless_it_is_unanswered() {
     let mut gone = runway_view("2027-01-01T00:00:00Z");
     gone["state"] = json!("deleted");

@@ -1394,6 +1394,18 @@ impl<S: Storage> Store<S> {
         needed.peek().is_some() && needed.all(|needed| needed != relay)
     }
 
+    /// Whether the provider has deleted this saved server.
+    pub(in crate::store) fn provisiond_target_gone(&self, machine: &str) -> bool {
+        self.provisiond_purchases
+            .values()
+            .chain(self.provisiond_owned.values())
+            .any(|p| {
+                p.gone.is_some()
+                    && p.plan.approval.machine == machine
+                    && self.poc_target_matches_identity(machine, &p.plan.identity)
+            })
+    }
+
     /// The address the active paid pass must carry for this server. It is needed before the first
     /// contact, when the server is not saved yet.
     pub(in crate::store) fn provisiond_handover_target(

@@ -187,6 +187,7 @@ impl<S: Storage> Store<S> {
 
     /// The saved servers, split into those on the active pass and those that use the vault's
     /// relay key without it, such as a manually enrolled relay: a cutover would change their key.
+    /// A server that its provider deleted needs neither.
     fn paid_pass_targets(&self) -> (Vec<&TargetRecord>, Vec<&TargetRecord>) {
         let Some(pass) = self.active_paid_pass() else {
             return Default::default();
@@ -194,6 +195,7 @@ impl<S: Storage> Store<S> {
         self.poc_targets
             .values()
             .map(|record| record.listed().0)
+            .filter(|t| !self.provisiond_target_gone(&t.machine))
             .partition(|t| t.profile == "paid-v2" && t.relay == pass.relay_locator.url)
     }
 
