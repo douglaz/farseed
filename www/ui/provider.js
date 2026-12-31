@@ -360,7 +360,6 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
 
   // The sizes that can be bought now, cheapest first.
   async function load() {
-    listedAt = Date.now();
     const got = await ask('read', {request: {read: 'offers', provider: settings.account}, ...(pending && {enrollment_id: pending})});
     if (got.dropped) return;
     const found = [];
@@ -375,15 +374,14 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     const open = got.offers?.filter(offer => !offer.sold_out);
     empty = !open?.length && got.offers?.length ? 'sold_out' : open?.some(offer => offer.image && offer.min_runway_seconds <= RENTAL_SECONDS) ? 'unpriced' : 'none';
     listed = true;
-    if (!cards.some(card => card.key === chosen)) chosen = undefined;
+    listedAt = Date.now();
+    if (chosen && !cards.some(card => card.key === chosen)) {
+      // Without an answer or a price it is not known whether the size is still there.
+      if (got.offers && !open.some(offer => offer.regions.some(region => cardKey(offer, region) === chosen))) note = 'This size is not for sale right now.';
+      chosen = undefined;
+    }
     // An answer about the account changes what the vault knows of it.
     if (missing) await readStatus();
-  }
-  // Sizes sell out and come back within minutes.
-  async function lookAgain() {
-    const had = chosen;
-    await load();
-    if (had && !chosen) note = 'This size is not for sale right now.';
   }
   const canList = () => Boolean(settings && ready && (pending || (status.account && !status.closed)));
   // Back to the sizes, with the order left as it is until another one is approved.
@@ -818,7 +816,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     document.body.dataset.rental = otherOpen() ? 'only' : picked ? 'chosen' : shown.length ? 'beside' : '';
     const bar = shown.length > 0 && Boolean(picked || !others);
     const text = typeof note === 'string' ? note : '';
-    paint(slots.shop, [scene, minimum, note, chosen, bar, settled, listed, empty, others, canList(), Boolean(status.account), shown.map(card => [card.key, card.total, card.offer.size, card.offer.image])], () => {
+    paint(slots.shop, [scene, minimum, note, chosen, bar, settled, listed, empty, others, canList(), Boolean(status.account), shown], () => {
       if (text) el(slots.shop, 'p', text).setAttribute('role', 'status');
       if (!settled) {
         const box = el(slots.shop, 'section', '', 'step');
@@ -859,7 +857,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         el(node, 'span', `${sats(card.total)} sats for 30 days`);
         node.addEventListener('click', () => pick(card.key));
       }
-      if (shown.length) button(slots.shop, 'Look again', lookAgain);
+      if (shown.length) button(slots.shop, 'Look again', load);
       if (bar) button(el(slots.shop, 'div', '', 'sticky-cta'), 'Continue', () => picked ? review(picked) : void (note = 'Choose a server size first.'), {name: 'primary'});
     });
     // It comes late, so it fills a line that is there already: nothing moves under the finger, and the focus stays.

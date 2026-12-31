@@ -17,8 +17,8 @@
 // through the page, and its last line, “LAST: …”, says whether there is still one. Without that line, ask the
 // provider.
 import {existsSync} from 'node:fs';
-import {readFile, rm, writeFile} from 'node:fs/promises';
-import {resolve} from 'node:path';
+import {readFile, realpath, rm, writeFile} from 'node:fs/promises';
+import {basename, dirname, join} from 'node:path';
 import {expect, run} from './provisiond-lab.mjs';
 import {journey} from './rental-journey.mjs';
 
@@ -26,7 +26,9 @@ const {api, account, offer, invitation_file, invoice_file, recovery_file, balanc
 const files = balance_file ? [balance_file, invoice_file] : [invitation_file, invoice_file, recovery_file];
 expect(/^(http:\/\/127\.0\.0\.1:\d+|https:\/\/[a-z0-9.-]+(:\d+)?)$/.test(api) && account && [offer].flat().length && [offer].flat().every(id => /^[\w-]+$/.test(id)) && files.every(Boolean) && [max_first_sats, max_step_sats, max_sats].every(most => Number.isSafeInteger(most) && most >= 0) && [0, 1, 2].includes(extensions) && wait_minutes >= 0 && wait_minutes <= 120, 'the settings are not complete');
 expect(!balance_file || !invitation_file && !recovery_file, 'a balance that is there needs no invitation and no new recovery file');
-expect(new Set(files.map(file => resolve(file))).size === files.length, 'the invitation, the invoice and the recovery code need a file each');
+// By what they really are: the invoice file is deleted, and must not be a recovery code under another name.
+const real = async file => existsSync(file) ? realpath(file) : join(await realpath(dirname(file)), basename(file));
+expect(new Set(await Promise.all(files.map(real))).size === files.length, 'the invitation, the invoice and the recovery code need a file each');
 expect(balance_file || !existsSync(recovery_file), 'the recovery file is there already: it may be the only way to an older balance');
 console.log(`${run} holds the vault. Keep it until the provider has confirmed that there is no server.`);
 let sum = 0;

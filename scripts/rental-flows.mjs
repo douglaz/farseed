@@ -228,9 +228,23 @@ export const rentalScenarios = {
       await press('Look again');
       check(names() === 'small' && !chosen(), 'the choice has sold out');
       says('This size is not for sale right now.');
+      // No answer, or no price, does not say that a size has sold out.
+      const silent = async (words, button, change) => {
+        tap(cards()[0]);
+        await serve();
+        Object.assign(world, change);
+        await press('Look again');
+        says(words);
+        check(!seen().includes('This size is not for sale'), 'nothing is said about the size');
+        Object.assign(world, {missing: undefined, answers: undefined});
+        await press(button);
+        check(names() === 'small,large', 'the list is back');
+      };
       world.offers = both;
       await press('Look again');
       check(names() === 'small,large' && !seen().includes('This size is not for sale'), 'the size is back');
+      await silent('The provider does not answer', 'Try again', {missing: {phase: 'no_network'}});
+      await silent('The prices could not be read', 'Look again', {answers: {quote: () => ({error: 'timeout'})}});
       // The list is entered again: soon after, and when it is old.
       const again = async () => {
         tap('#m4-back');
@@ -244,6 +258,19 @@ export const rentalScenarios = {
       check(await again() === 0, 'a fresh list is not read again');
       Date.now = () => clock() + 61000;
       check(await again() === 1 && names() === 'small,large', 'an old list is read again');
+      tap(cards()[0]);
+      await serve();
+      Date.now = () => clock() + 122000;
+      world.offers = [both[0]];
+      check(await again() === 1 && !chosen(), 'the choice sold out meanwhile');
+      says('This size is not for sale right now.');
+      // What the review shows comes from the newest answer.
+      tap(cards()[0]);
+      await serve();
+      world.offers = [{...both[0], traffic_bound: {limit_bytes: 1e12}}];
+      await press('Look again');
+      await press('Continue');
+      says('If the server sends more than 1 TB');
     } finally { Date.now = clock; }
   },
 

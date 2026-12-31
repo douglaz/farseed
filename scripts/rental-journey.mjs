@@ -328,6 +328,7 @@ export async function journey(given) {
   let recovery, origin;
   const steps = async () => {
     if (world.api.startsWith('https:')) direct = await ruleFor(new URL(world.api).hostname);
+    goesOn();
     front = await startFront(undefined, direct ? undefined : world.api, world.asReal);
     origin = await startApp({'/': await readFile('dist/served/index.html', 'utf8'), '/poc-defaults.json': JSON.stringify({
       provider_origin: 'https://127.0.0.1:1', relay_url: 'wss://127.0.0.1:1/', chat_endpoint: 'https://127.0.0.1:1/v1/chat/completions', model: 'none', topup_sat: 1000,
