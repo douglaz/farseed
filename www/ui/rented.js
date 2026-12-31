@@ -50,7 +50,9 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   const rental = name => vault().report.poc_targets?.find(server => server.machine === name && server.rental?.origin === settings().origin)?.rental;
   const vendorId = name => rental(name)?.vendor_id ?? vault().status.machines?.find(server => server.machine === name)?.vendor_id ?? seen.get(name)?.machine?.id;
   const holds = name => vault().report.sessions?.some(session => session.session_state !== 'ended' && session.bound_set?.includes(name));
-  const bought = name => Boolean(rental(name) || vault().report.setup?.some(row => row.entry?.vendor === 'provisiond' && row.entry.machine === name));
+  // The orders are read after each step, and may name a server that the vault's last report does not know yet.
+  const bought = name => Boolean(rental(name) || vault().status.machines?.some(server => server.machine === name)
+    || vault().report.setup?.some(row => row.entry?.vendor === 'provisiond' && row.entry.machine === name));
   // The weaker modes that stand on a server. Both approvals name them again.
   const modes = view => (view?.standing_modes ?? []).map(({mode}) => mode);
   const stillTrue = () => (got()?.standing_modes ?? []).map(({label}) => `Still true for this server: ${label.toLowerCase()}.`);

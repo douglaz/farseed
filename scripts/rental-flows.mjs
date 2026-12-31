@@ -497,6 +497,22 @@ export const rentalScenarios = {
     await orderSmall();
     says('Your relay pass has no free place');
   },
+  // The new server did not prove itself, and the vault has reported nothing since the order: it can be deleted all the same.
+  async rentalFirstRefused({open, expect, press, says, world, account, endpoint, orderSmall, later, running}) {
+    account();
+    await open();
+    await orderSmall();
+    world.machine = running();
+    world.advance = () => {
+      world.status = {...world.status, phase: 'first_contact', approval: null, machines: [{machine: 'server-1', vendor_id: 'v1'}]};
+      return {phase: 'first_contact', endpoint, status: {refused: 'host-certificate-refused'}};
+    };
+    await later();
+    says('Farseed did not connect to this server');
+    await press('Delete this server');
+    expect('rented-server', 'its deletion');
+    says('Delete server-1 at 192.0.2.10');
+  },
   // A payment request that was refused stays refused until the person asks for a new one.
   async rentalPaymentRefused({open, check, asks, press, says, account, invoice, orderSmall, comeBack}) {
     account();
