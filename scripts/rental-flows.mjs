@@ -1103,7 +1103,7 @@ export const rentalScenarios = {
     await press('Add time');
     world.answers = {approve_extension: () => ({phase: 'extension_waiting_for_command', waiting_for_commands: [{call: 1, kind: 'exec'}]})};
     await press('Approve');
-    says('A command on this server has no result yet');
+    says('A command on this server has no result');
     await shot('D2-command');
     world.answers = undefined;
     // The paid time is over.
@@ -1390,6 +1390,48 @@ export const rentalScenarios = {
     }
   },
 
+  // STA-24: a command without a result holds more time and the deletion back, until the person goes on without it.
+  async rentalOpenCommand({q, open, check, asks, says, seen, press, send, report, serve, world, owned, running, openServer, visible, shot}) {
+    const waits = (...calls) => ({extension: {phase: 'extension_waiting_for_command', waiting_for_commands: calls.map(call => ({call, kind: 'exec'}))}});
+    const start = async () => { q('#m16-server details').open = true; await press('Delete server'); }, button = text => [...document.querySelectorAll('#m16-job button, #m16-server button')].find(node => visible(node) && node.textContent === text);
+    const live = {sessions: [{identity: 's1', session_state: 'live', bound_set: ['server-1'], goal: null}]};
+    await open(owned(live));
+    await openServer(running(waits(57)));
+    world.answers = {extension_price: () => waits(57).extension};
+    await press('Add time');
+    says('Wait for its result, or end the session first.');
+    check(!q('[id^=m16-open]'), 'nothing is settled beside an open session');
+    send(report(owned({sessions: []})));
+    await serve();
+    says('A command on this server has no result');
+    says('It may have run, and may still run late. Farseed will not know.');
+    check(!/failed|did not run/.test(q('#m16-server').innerText), 'no word about how it ended');
+    const settled = () => { world.machine = running(); return {phase: 'commands_settled', outcome: 'unknown'}; };
+    world.answers = {settle_commands: settled};
+    q('[id^=m16-open]').click();
+    await press('Go on without its result');
+    check(button('Add time'), 'more time can be asked for again');
+    // The deletion shows it too. What is open now differs from what was shown: nothing happens, and the tick is gone.
+    await openServer(running(waits(57)));
+    await start();
+    says('command 57');
+    check(!q('#m16-delete') && button('Go on without its result').disabled, 'no deletion yet, and a tick first');
+    await shot('D5-command');
+    q('[id^=m16-open]').click();
+    world.machine = running(waits(57, 61));
+    world.answers = {settle_commands: () => ({error: 'refused'})};
+    await press('Go on without its result');
+    says('Nothing was changed. Look at the open commands again.');
+    says('command 57, command 61');
+    check(!q('[id^=m16-open]').checked && button('Go on without their results').disabled, 'the tick is cleared');
+    q('[id^=m16-open]').click();
+    world.answers = {settle_commands: settled};
+    await press('Go on without their results');
+    check(JSON.stringify(asks('settle_commands').map(({calls}) => calls)) === '[[57],[57],[57,61]]', 'exactly the commands that were shown');
+    says('Nothing was deleted, and no time was added.');
+    check(asks('delete').length === 0 && button('Delete server').disabled && !q('#m16-delete').checked, 'the deletion has its own tick');
+    check(!seen().includes('has no result'), 'nothing is open any more');
+  },
   // Deleting: one approval, a lost answer, a request that never arrived, and a server that never proved itself.
   async rentalDelete({q, open, tap, expect, check, asks, says, press, later, world, running, owned, openServer, serve, report, send, endpoint, visible, shot}) {
     await open(owned({sessions: [{identity: 's1', session_state: 'live', bound_set: ['server-1'], goal: null}]}));

@@ -248,14 +248,57 @@ impl<S: Storage> Store<S> {
             })
     }
 
+    fn session_holds(&self, machine: &str) -> bool {
+        self.sessions
+            .iter()
+            .any(|s| !s.ended.get() && s.bound_set.iter().any(|bound| bound == machine))
+    }
+
+    /// The operator goes on without the results of these commands (`STA-24`). They are every open
+    /// call of a rented server that no session holds, named one by one; each outcome stays unknown.
+    /// Nothing is sent, and what waited for them still needs its own approval.
+    pub(crate) async fn provisiond_settle_commands(
+        &mut self,
+        origin: &str,
+        machine: &str,
+        calls: Vec<u64>,
+    ) -> Result<Value, String> {
+        self.procurement_ready()?;
+        let target = self.extension_target(origin, machine)?;
+        let resource = Resource::Entry(machine.into());
+        if self.session_holds(machine)
+            || self.target_open(&target)
+            || calls != self.dispatch.unresolved(&resource)
+            || calls
+                .iter()
+                .any(|call| self.dispatch.call_operation(*call) != Some(Operation::Exec))
+            || self
+                .dispatch
+                .standing_for(&resource)
+                .is_some_and(|record| record.disposition.continuation.destructive())
+        {
+            return Err(REFUSED.into());
+        }
+        let report = self
+            .dispose(Disposition {
+                machine: machine.into(),
+                calls,
+                continuation: Continuation::AsIfNotDone,
+                uncertainty: "The commands may have run, and may still run late.".into(),
+            })
+            .await?;
+        if !matches!(report, DispositionReport::Accepted { .. }) {
+            return Err(REFUSED.into());
+        }
+        Ok(json!({"phase":"commands_settled","outcome":"unknown"}))
+    }
+
     /// The operator approves this deletion outside any session. A session that has not ended still
     /// holds the machine, a paused one too, and is ended first.
     fn authorize_delete(&self, approval: &DeleteApproval) -> Result<(), String> {
-        let held = self
-            .sessions
-            .iter()
-            .any(|s| !s.ended.get() && s.bound_set.contains(&approval.machine));
-        if held || approval.abandon_unfinished && self.poc_target(&approval.machine).is_some() {
+        if self.session_holds(&approval.machine)
+            || approval.abandon_unfinished && self.poc_target(&approval.machine).is_some()
+        {
             return Err(REFUSED.into());
         }
         Ok(())

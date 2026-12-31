@@ -2141,7 +2141,7 @@ fn provisiond_rate_limited_extension_needs_a_new_approval() {
 
 #[test]
 fn provisiond_extension_respects_cloud_holds_and_destructive_continuations() {
-    use crate::dispatch::{Approval, Continuation, Disposition, DispositionReport, Intent};
+    use crate::dispatch::{Continuation, Disposition, DispositionReport};
     for continuation in [
         Continuation::AsIfDone,
         Continuation::AsIfNotDone,
@@ -2161,20 +2161,7 @@ fn provisiond_extension_respects_cloud_holds_and_destructive_continuations() {
             advance(&mut store, &mut api).unwrap()["deposit"]["lightning"]["invoice"].is_string()
         );
 
-        let call = store.next;
-        let command = Intent {
-            call,
-            machine: "machine-a".into(),
-            command: hex::encode("hostname"),
-            approval: Some(Approval::HarnessPin {
-                machine: "machine-a".into(),
-                fingerprint: "fixture".into(),
-            }),
-            job: Some("a".repeat(48)),
-            provenance: None,
-        };
-        block_on(store.commit(&Event::Intent(command.clone()))).unwrap();
-        store.apply_intent(call, command).unwrap();
+        let call = open_command(&mut store);
 
         let blocked = json!({"phase":"extension_waiting_for_command",
             "waiting_for_commands":[{"call":call,"kind":"exec"}]});
@@ -2739,6 +2726,102 @@ fn provisiond_saved_server_is_deleted_outside_a_session_by_its_own_approval() {
     let sent = api.requests.iter();
     let sent = sent.filter(|r| r.0.ends_with("/actions/delete")).count();
     assert_eq!(sent, 1);
+}
+
+/// A command that was sent to the server and has no result.
+fn open_command(store: &mut Store<MemoryStorage>) -> u64 {
+    use crate::dispatch::{Approval, Intent};
+    let call = store.next;
+    let command = Intent {
+        call,
+        machine: "machine-a".into(),
+        command: hex::encode("hostname"),
+        approval: Some(Approval::HarnessPin {
+            machine: "machine-a".into(),
+            fingerprint: "fixture".into(),
+        }),
+        job: Some(format!("{call:048}")),
+        provenance: None,
+    };
+    block_on(store.commit(&Event::Intent(command.clone()))).unwrap();
+    store.apply_intent(call, command).unwrap();
+    call
+}
+
+#[test]
+fn provisiond_open_commands_are_settled_by_name_outside_a_session() {
+    use crate::dispatch::{CallState, Resource};
+    let settle = |store: &mut Store<MemoryStorage>, calls: &[u64]| {
+        let at = store.next;
+        let done = block_on(store.provisiond_settle_commands(ORIGIN, "machine-a", calls.to_vec()));
+        assert_eq!(
+            store.next,
+            at + u64::from(done.is_ok()),
+            "one record or none"
+        );
+        done
+    };
+    let delete = |store: &mut Store<MemoryStorage>, api: &mut Script| {
+        let approval = DeleteApproval {
+            abandon_unfinished: false,
+            ..unfinished_delete()
+        };
+        block_on(store.provisiond_delete(api, ORIGIN, approval, 2000))
+    };
+    let open = |store: &Store<MemoryStorage>| {
+        store
+            .dispatch
+            .unresolved(&Resource::Entry("machine-a".into()))
+    };
+
+    let (mut store, mut api) = saved_server();
+    assert!(settle(&mut store, &[]).is_err());
+    let session = block_on(store.poc_bind("machine-a")).unwrap();
+    let calls = [open_command(&mut store), open_command(&mut store)];
+    assert!(settle(&mut store, &calls).is_err(), "a session holds it");
+    block_on(store.end_session(&session)).unwrap();
+    let mut store = reopen(&store);
+    let sent = api.requests.len();
+    assert!(delete(&mut store, &mut api).is_err());
+    for other in [&calls[..1], &[calls[1], calls[0]], &[calls[0], calls[1], 1]] {
+        assert!(settle(&mut store, other).is_err(), "not what is open");
+    }
+    let other = store.provisiond_settle_commands(ORIGIN, "machine-b", calls.to_vec());
+    assert!(block_on(other).is_err());
+    assert_eq!(settle(&mut store, &calls).unwrap()["outcome"], "unknown");
+    assert_eq!(api.requests.len(), sent, "nothing is asked of the provider");
+    assert!(settle(&mut store, &calls).is_err(), "once");
+    let replayed = reopen(&store);
+    for mut store in [store, replayed] {
+        for call in calls {
+            let state = &store.dispatch.calls[&call].state;
+            assert!(matches!(state, CallState::Disposed { .. }), "{state:?}");
+        }
+        api.replies.push_back(None);
+        assert_eq!(delete(&mut store, &mut api).unwrap()["unknown"], true);
+        let deletion = open(&store);
+        assert_eq!(deletion.len(), 1);
+        assert!(settle(&mut store, &deletion).is_err(), "a deletion");
+    }
+
+    let (mut store, mut api) = saved_server();
+    approve_extension(&mut store, &mut api);
+    send_extension(&mut store, &mut api, None);
+    let command = open_command(&mut store);
+    assert_eq!(open(&store), [command]);
+    assert!(settle(&mut store, &[command]).is_err(), "more time");
+
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    approve(&mut store, &mut api, "machine-a");
+    balance(&mut api, 800);
+    api.reply(200, json!({"offers":[offer()]}));
+    api.replies.push_back(None);
+    assert_eq!(advance_machine(&mut store, &mut api)["unknown"], true);
+    let command = open_command(&mut store);
+    assert_eq!(open(&store), [command]);
+    assert!(settle(&mut store, &[command]).is_err(), "an order");
 }
 
 #[test]

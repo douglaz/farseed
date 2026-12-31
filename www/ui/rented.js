@@ -13,7 +13,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   // One opening of one screen of one server. `job`: the screen beside its page, more time or the deletion.
   // With it: the price as it is shown, the last answer about its payment, and what to say there.
   let here = {};
-  // The server whose open command held more time back.
+  // The server whose open command held more time back, on a press.
   let held;
   // The server that a payment for more time was shown for, until the provider took the request for that time.
   let begun;
@@ -224,6 +224,18 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     if (!done.dropped) await read(at);
   }
 
+  // ---- Commands that were sent to the server and have no result. More time and the deletion wait for them (STA-24).
+  const openCommands = () => (got()?.extension?.waiting_for_commands ?? []).map(({call}) => call);
+  // The person goes on without those results, for exactly the commands that stood beside the tick.
+  async function goOn(at, calls) {
+    const done = await step(at, 'settle_commands', {machine: at.machine, calls});
+    if (done.dropped) return;
+    if (!done.error) held = undefined;
+    await read(at);
+    at.note = done.error === WORKING ? NOT_SENT : done.error ? 'Nothing was changed. Look at the open commands again.'
+      : 'Farseed goes on without that result. Nothing was deleted, and no time was added.';
+  }
+
   // ---- Deletion. `approval`: as it stood beside the tick.
   async function remove(at, approval) {
     const answer = await step(at, 'delete', {approval});
@@ -256,6 +268,27 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     const box = el(parent, 'section', '', 'step');
     el(box, 'h2', busy[0]);
     el(box, 'p', busy[1]);
+  }
+  // A button that works after a tick.
+  function ticked(box, id, words, text, act, more) {
+    const label = el(box, 'label'), agreed = el(label, 'input');
+    agreed.type = 'checkbox';
+    agreed.id = id;
+    label.append(words);
+    const go = button(box, text, act, {...more, off: true});
+    agreed.addEventListener('change', () => {
+      go.dataset.off = agreed.checked ? '' : 'yes';
+      go.disabled = !agreed.checked;
+    });
+  }
+  function drawOpenCommands(box) {
+    const calls = openCommands(), one = calls.length === 1;
+    el(box, 'h2', one ? 'A command on this server has no result' : `${calls.length} commands on this server have no result`);
+    el(box, 'p', `${one ? 'It' : 'They'} may have run, and may still run late. Farseed will not know. Until you go on without ${one ? 'its result' : 'their results'}, the server cannot be deleted and no time can be added.`);
+    el(box, 'p', `Open: ${calls.map(call => `command ${call}`).join(', ')}`, 'hint');
+    // The tick belongs to these commands: a redrawn screen keeps it only for the same ones.
+    ticked(box, `m16-open-${calls.join('-')}`, one ? 'I go on without knowing if it ran.' : 'I go on without knowing if they ran.', one ? 'Go on without its result' : 'Go on without their results', at => goOn(at, calls));
+    el(box, 'p', 'This deletes nothing and adds no time.', 'hint');
   }
   function pill(box, text, tone) {
     el(el(box, 'p'), 'span', text, 'pill').dataset.tone = tone;
@@ -299,8 +332,10 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
         copyButton(box, 'Copy details for the provider', details);
         return;
       case 'command':
-        scene('A command on this server has no result yet', 'Time can be added when that command is settled: wait for its result, or say in the work session how it ended.');
-        button(box, 'Open work session', at => workspace.showRented(at.machine, 'installing'));
+        if (holds(here.machine)) {
+          scene('A command on this server has no result yet', 'Wait for its result, or end the session first. Then come back here.');
+          button(box, 'Open work session', at => workspace.showRented(at.machine, 'installing'));
+        } else drawOpenCommands(box);
         button(box, 'Look again', read);
         return;
       case 'extension_open': {
@@ -459,21 +494,14 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
       button(box, 'Open the server', () => back());
       return;
     }
+    if (openCommands().length) return drawOpenCommands(box);
     el(box, 'p', 'The server and everything on it are deleted now. Nobody can bring them back.');
     el(box, 'p', 'What you paid for and did not use goes back into your balance. It is not paid out.');
     if (approval.vendor_id) el(box, 'p', `The server’s ID at ${settings().name}: ${approval.vendor_id}`);
     // A restored vault does not see a session that another device still runs.
     if (vault().report.restored) el(box, 'p', 'If another phone is still working on this server, that work is lost too.');
     for (const line of stillTrue()) el(box, 'p', line);
-    const label = el(box, 'label'), agreed = el(label, 'input');
-    agreed.type = 'checkbox';
-    agreed.id = 'm16-delete';
-    label.append(`Delete ${machine}${address ? ` at ${address}` : ''} with everything on it.`);
-    const act = button(box, 'Delete server', at => remove(at, approval), {name: 'danger', off: !agreed.checked});
-    agreed.addEventListener('change', () => {
-      act.dataset.off = agreed.checked ? '' : 'yes';
-      act.disabled = !agreed.checked;
-    });
+    ticked(box, 'm16-delete', `Delete ${machine}${address ? ` at ${address}` : ''} with everything on it.`, 'Delete server', at => remove(at, approval), {name: 'danger'});
   }
 
   function draw() {
@@ -506,7 +534,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     });
     else if (!shut && !slots.server.hidden) {
       // A wait or a paid time that ends changes what the buttons do, with no new word from the provider.
-      paint(slots.server, [here.machine, got(), here.note, said(), graceEnd(got()) <= Date.now(), waiting(got()?.machine ?? got())], () => {
+      paint(slots.server, [here.machine, got(), here.note, said(), graceEnd(got()) <= Date.now(), waiting(got()?.machine ?? got()), held === here.machine && holds(name)], () => {
         if (got()) drawState(slots.server, got());
         else el(slots.server, 'p', 'Asking the provider…', 'step').setAttribute('role', 'status');
       });
@@ -519,7 +547,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
       if (left > 0) turn = setTimeout(draw, Math.min(left + 200, 0x7fffffff));
       const text = job === 'delete' ? `Delete ${machine}?` : paid && kind(paid) === 'paying' ? 'Pay for 30 more days' : 'Add 30 days';
       if (title.textContent !== text) title.textContent = text;
-      paint(slots.job, [machine, job, price, paid, here.note, here.renew, said(), got()?.standing_modes, holds(machine), vendorId(machine), savedHere(machine), left <= 0, paid && kind(paid), waiting(paid ?? price?.answer), unkept()], () => {
+      paint(slots.job, [machine, job, price, paid, here.note, here.renew, said(), got()?.standing_modes, String(openCommands()), holds(machine), vendorId(machine), savedHere(machine), left <= 0, paid && kind(paid), waiting(paid ?? price?.answer), unkept()], () => {
         if (here.renew) drawWait(slots.job);
         else (job === 'delete' ? drawDelete : drawTime)(slots.job);
       });

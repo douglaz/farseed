@@ -364,7 +364,7 @@ impl<S: Storage> Store<S> {
         ExtensionTarget::of(purchase).is_some_and(|target| self.target_open(&target))
     }
 
-    fn target_open(&self, target: &ExtensionTarget) -> bool {
+    pub(super) fn target_open(&self, target: &ExtensionTarget) -> bool {
         self.latest_extension(target).is_some_and(Extension::open)
     }
 

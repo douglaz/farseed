@@ -84,6 +84,10 @@ enum Action {
         machine: String,
         key: String,
     },
+    SettleCommands {
+        machine: String,
+        calls: Vec<u64>,
+    },
     ExtensionPrice {
         machine: String,
         additional_seconds: u64,
@@ -438,6 +442,11 @@ async fn answer(origin: String, request: String) -> Result<String, String> {
         Action::DisposeDelete { machine, key } => {
             store
                 .provisiond_dispose_delete(&origin, &machine, &key)
+                .await?
+        }
+        Action::SettleCommands { machine, calls } => {
+            store
+                .provisiond_settle_commands(&origin, &machine, calls)
                 .await?
         }
         Action::ExtensionPrice {
