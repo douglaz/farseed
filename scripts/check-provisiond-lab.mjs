@@ -562,6 +562,7 @@ try {
     throw Error(error.message + ' (last phase ' + lastOrderPhase + ')');
   });
   expect(creates() === priorCreates + 2 && endpoint.host, 'worker re-sent the lost create');
+  expect((await ask({action:'status'})).phase === 'first_contact', 'the saved order was not readable after its first contact');
   record('Lost create, reopen, operation read and address');
 
   current = 'running extension';

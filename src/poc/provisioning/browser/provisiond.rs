@@ -562,7 +562,8 @@ async fn answer(origin: String, request: String) -> Result<String, String> {
     };
     api.0.check()?;
     drop(local);
-    if view["phase"] == "first_contact" {
+    // A saved order keeps this phase; only the step that names the endpoint connects.
+    if view["phase"] == "first_contact" && view.get("endpoint").is_some() {
         use crate::harness::first_contact::{Outcome, connect};
         let endpoint = serde_json::from_value(view["endpoint"].clone()).map_err(|_| REFUSED)?;
         return Ok(match connect(endpoint).await {
