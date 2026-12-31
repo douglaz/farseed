@@ -863,6 +863,27 @@ export const rentalScenarios = {
     await serve();
     says('Paid until about');
   },
+  // The balance is opened again on the server's page, and on the price of more time.
+  async rentalReopened({q, open, check, asks, says, press, world, running, owned, openServer}) {
+    await open(owned());
+    await openServer({phase: 'credential_rejected', machine: {phase: 'credential_rejected'}});
+    const reopen = async () => {
+      says('This browser can no longer open your balance');
+      world.balance = {available_sats: 4000};
+      world.machine = running();
+      world.answers = {restore: () => ({restored: true})};
+      q('#m16-reopen-code').value = 'pvd_r_code';
+      await press('Open balance');
+      world.answers = undefined;
+    };
+    await reopen();
+    says('Paid until about');
+    world.balance = {phase: 'credential_rejected'};
+    await press('Add time');
+    await reopen();
+    says('At most 11,000 sats.');
+    check(asks('advance_extension').length === 0 && asks('approve_extension').length === 0, 'no payment without an approval');
+  },
 
   // Deleting: one approval, a lost answer, a request that never arrived, and a server that never proved itself.
   async rentalDelete({q, open, tap, expect, check, asks, says, press, later, world, running, owned, openServer, serve, report, send, endpoint, visible, shot}) {

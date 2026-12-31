@@ -418,6 +418,11 @@ export function createRented({ask, background, readStatus, el, button: pressed, 
       if (!still(here)) background(readAll);
       else soon(here.going ? at => pay(at) : here.job === 'time' && !here.price && !here.paid ? quote : read);
     },
+    // The balance was opened with its recovery code: everything is read anew, and more time needs a new approval.
+    reopened() {
+      seen.clear();
+      return !still(here) ? readAll() : here.job === 'time' ? open('time') : read(here);
+    },
     forget() { seen.clear(); held = undefined; enter(); },
     // A server that did not prove itself is given up from its order.
     giveUp(name) {
