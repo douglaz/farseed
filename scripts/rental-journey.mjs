@@ -60,11 +60,10 @@ async function letIn(phone) {
   await startRelay(/pubkey = "([0-9a-f]{64})"/.exec(entry)[1], target, server?.address ?? target);
 }
 
+// At a real provider the screen may show what is private: its headings and what it says about the last step are enough.
+const screenOf = async phone => (await (world.real ? phone.evaluate("[document.body.dataset.screen, ...[...document.querySelectorAll('h1, h2, [role=status], [role=alert]')].filter(node => node.checkVisibility()).map(node => node.textContent)].join(' | ')") : phone.text())).slice(0, 700);
 const need = async (phone, what, seconds = 40) => {
-  if (await phone.wait(what, seconds)) return;
-  // At a real provider the screen may show what is private: its headings and what it says about the last step are enough.
-  const shown = await (world.real ? phone.evaluate("[document.body.dataset.screen, ...[...document.querySelectorAll('h1, h2, [role=status], [role=alert]')].filter(node => node.checkVisibility()).map(node => node.textContent)].join(' | ')") : phone.text());
-  throw Error(`${what} did not come. The screen: ${shown.slice(0, 700)}`);
+  if (!await phone.wait(what, seconds)) throw Error(`${what} did not come. The screen: ${await screenOf(phone)}`);
 };
 const press = async (phone, what, seconds) => { await need(phone, what, seconds); await phone.tap(what); };
 const fill = async (phone, field, text) => { await need(phone, field); await phone.fill(field, text); };
@@ -144,8 +143,23 @@ async function openKept(phone, recovery) {
 // The server, and the relay that reaches it: with a pass bought here, or the person's own.
 async function choose(phone) {
   // A provider shows what it sells only after the first payment.
-  const card = `[data-rental-card^='["${world.offer}",']`;
-  if (!await phone.wait(card, 40)) throw Error(`${world.offer} is not for sale now. Nothing was ordered; the money stays in the balance.`);
+  const card = [world.offer].flat().map(offer => `[data-rental-card^='["${offer}",']`).join();
+  // The page reads the offers once. While the wanted size is sold out, it is loaded again, as a visitor would do.
+  const until = Date.now() + (world.patience.stock ?? 0) * 1000;
+  while (!await phone.wait(card, 40)) {
+    goesOn();
+    if (Date.now() < until) {
+      await delay(15_000);
+      await phone.reload();
+      await fill(phone, '#tau-passphrase', passphrase);
+      await phone.tap('#tau-unlock');
+      await press(phone, '#m2-new');
+      continue;
+    }
+    const sold = await phone.evaluate("[...document.querySelectorAll('[data-rental-card]')].map(card => JSON.parse(card.dataset.rentalCard)[0]).join()");
+    throw Error(`${world.offer} is not on the page. Nothing was ordered; the money stays in the balance. For sale: ${sold || 'nothing'}. The screen: ${await screenOf(phone)}`);
+  }
+  console.log('Chosen: ' + await phone.evaluate(`JSON.parse([...document.querySelectorAll(${JSON.stringify(card)})].find(card => card.checkVisibility()).dataset.rentalCard)[0]`));
   await phone.tap(card);
   await phone.tap('Continue');
   await need(phone, '#tau-pass-mode');

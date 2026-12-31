@@ -1,11 +1,13 @@
 // The journey of rental-journey.mjs at a real provider, with a real server and real money. By hand, and only
 // when its owner has agreed: RUNDIR=/absolute/run node scripts/check-provisiond-real.mjs <settings.json>
 // The settings, in a private file: {"api": the provider's API, "account": its provider account,
-// "offer": the size and place to order, by the offer's id, "invitation_file", "invoice_file",
+// "offer": the size and place to order, by the offer's id, or a list of them, of which the first that the page
+// shows is taken, "invitation_file", "invoice_file",
 // "recovery_file": a new file for the recovery code of the balance, which stays,
 // "max_first_sats": the most for the first payment, "max_step_sats": the most that the order and each time
 // of 30 more days may ask to approve, "max_sats": the most for all payments together,
 // "extensions": how often 30 more days are bought, 2 (on each phone), 1 (on the first only) or 0; 2 without it}
+// "wait_minutes": how long to wait for an offer that is sold out, 0 without it.
 // "api" is http://127.0.0.1:port, which the page reaches through a front of this script, or the public https
 // address, which it reaches itself, as a visitor's browser does.
 // "balance_file" in place of "invitation_file" and "recovery_file": the recovery code of a balance that is
@@ -20,9 +22,9 @@ import {resolve} from 'node:path';
 import {expect, run} from './provisiond-lab.mjs';
 import {journey} from './rental-journey.mjs';
 
-const {api, account, offer, invitation_file, invoice_file, recovery_file, balance_file, max_first_sats, max_step_sats, max_sats, extensions = 2} = JSON.parse(await readFile(process.argv[2], 'utf8'));
+const {api, account, offer, invitation_file, invoice_file, recovery_file, balance_file, max_first_sats, max_step_sats, max_sats, extensions = 2, wait_minutes = 0} = JSON.parse(await readFile(process.argv[2], 'utf8'));
 const files = balance_file ? [balance_file, invoice_file] : [invitation_file, invoice_file, recovery_file];
-expect(/^(http:\/\/127\.0\.0\.1:\d+|https:\/\/[a-z0-9.-]+(:\d+)?)$/.test(api) && account && /^[\w-]+$/.test(offer) && files.every(Boolean) && [max_first_sats, max_step_sats, max_sats].every(most => Number.isSafeInteger(most) && most >= 0) && [0, 1, 2].includes(extensions), 'the settings are not complete');
+expect(/^(http:\/\/127\.0\.0\.1:\d+|https:\/\/[a-z0-9.-]+(:\d+)?)$/.test(api) && account && [offer].flat().length && [offer].flat().every(id => /^[\w-]+$/.test(id)) && files.every(Boolean) && [max_first_sats, max_step_sats, max_sats].every(most => Number.isSafeInteger(most) && most >= 0) && [0, 1, 2].includes(extensions) && wait_minutes >= 0 && wait_minutes <= 120, 'the settings are not complete');
 expect(!balance_file || !invitation_file && !recovery_file, 'a balance that is there needs no invitation and no new recovery file');
 expect(new Set(files.map(file => resolve(file))).size === files.length, 'the invitation, the invoice and the recovery code need a file each');
 expect(balance_file || !existsSync(recovery_file), 'the recovery file is there already: it may be the only way to an older balance');
@@ -37,7 +39,7 @@ function satsOf(invoice) {
   return Math.ceil(parts / 10_000);
 }
 await journey({
-  api, account, offer, extensions, real: true, patience: {payment: 900, company: 900, setup: 2700},
+  api, account, offer, extensions, real: true, patience: {payment: 900, company: 900, setup: 2700, stock: wait_minutes * 60},
   balance: balance_file && (async () => (await readFile(balance_file, 'utf8')).trim()),
   invitation: async () => (await readFile(invitation_file, 'utf8')).trim(),
   keep: code => writeFile(recovery_file, code + '\n', {mode: 0o600, flag: 'wx'}),
