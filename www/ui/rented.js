@@ -487,7 +487,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     if (answer.refused && kind(answer) !== 'blocked') {
       return drawTrouble(parent, {...scene('The provider does not add time to this server now', 'Nothing was charged. If this stays, write to the provider.', until), main: ['Look at the server', bound(() => back())]}, true);
     }
-    const ask = bound(askPrice);
+    const ask = bound(() => open('time'));
     drawTrouble(parent, trouble(answer, ask) ?? trouble({phase: 'no_network'}, ask), true);
   }
 

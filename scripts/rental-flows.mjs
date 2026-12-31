@@ -688,18 +688,24 @@ export const rentalScenarios = {
     await openServer(running(brief));
     await end();
     await serve();
-    // It ends while the price is on its way.
-    send(report(owned(session)));
-    await openServer(running(brief));
-    world.answers = {extension_price: () => undefined};
-    await press('Add time');
-    await end();
-    await serve();
-    world.answers = undefined;
-    message({provisiond: {request: posted().map(item => item.request?.provisiond).filter(item => item?.ask.action === 'extension_price').at(-1).request, phase: 'extension_price', price_sats: 10000}});
-    await serve();
-    says('At most 11,000 sats.');
-    check(!seen().includes(line), 'the price stands beside what holds now');
+    // It ends while the price is on its way, on the first press and on a repeated one.
+    for (const text of ['Add time', 'Try again']) {
+      send(report(owned(session)));
+      await openServer(running(brief));
+      if (text === 'Try again') {
+        world.answers = {extension_price: () => ({phase: 'no_network'})};
+        await press('Add time');
+      }
+      world.answers = {extension_price: () => undefined};
+      await press(text);
+      await end();
+      await serve();
+      world.answers = undefined;
+      message({provisiond: {request: posted().map(item => item.request?.provisiond).filter(item => item?.ask.action === 'extension_price').at(-1).request, phase: 'extension_price', price_sats: 10000}});
+      await serve();
+      says('At most 11,000 sats.');
+      check(!seen().includes(line), 'the price stands beside what holds now');
+    }
     // It ends while the balance is on its way, and that answer ends the question.
     send(report(owned(session)));
     await openServer(running(brief));
