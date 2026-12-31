@@ -137,7 +137,8 @@ async function openKept(phone, recovery) {
   await press(phone, 'Open a balance you already have');
   await fill(phone, '#m16-old-code', recovery);
   await phone.tap('Open balance');
-  await need(phone, /Balance at [^\n]+: [\d,]+ sats/);
+  // The line of the balance is there once it is open. It stays blank when nothing is left in it.
+  await need(phone, '[data-rental-balance]');
 }
 
 // The server, and the relay that reaches it: with a pass bought here, or the person's own.
