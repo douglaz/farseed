@@ -1146,7 +1146,10 @@ impl<S: Storage> Store<S> {
                 .approved_entries
                 .iter()
                 .all(|(machine, entry)| {
-                    self.poc_target_matches_identity(machine, &entry.approved.identity)
+                    // The other provider's order has its own flow until its server is saved.
+                    entry.approved.entry.vendor == "provisiond"
+                        && !self.poc_targets.contains_key(machine)
+                        || self.poc_target_matches_identity(machine, &entry.approved.identity)
                 })
             && self
                 .poc_targets

@@ -7367,6 +7367,7 @@ fn provisioning_templateless_recorded_spare_never_lets_an_association_pass() {
 }
 
 mod b947;
+mod crossing;
 mod pins;
 mod verify;
 
