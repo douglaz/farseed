@@ -295,7 +295,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     el(box, 'p', `${one ? 'It' : 'They'} may have run, and may still run late. Farseed will not know. Until you go on without ${one ? 'its result' : 'their results'}, ${rental(here.machine) ? '' : 'the server cannot be deleted and '}no time can be added.`);
     el(box, 'p', `Open: ${calls.map(call => `command ${call}`).join(', ')}`, 'hint');
     const before = (got().extension.standing_calls ?? []).filter(({call}) => !calls.includes(call));
-    if (before.length) el(box, 'p', `This choice replaces an earlier one about ${before.map(({call, kind}) => kind === 'destroy' ? 'your deletion request' : `command ${call}`).join(', ')}.`);
+    if (before.length) el(box, 'p', `This choice replaces an earlier one about ${before.map(({call, kind}) => kind === 'destroy' ? 'your deletion request' : `command ${call}`).join(' and ')}.`);
     // The tick belongs to these commands: a redrawn screen keeps it only for the same ones.
     ticked(box, `m16-open-${calls.join('-')}`, one ? 'I go on without knowing if it ran.' : 'I go on without knowing if they ran.', one ? 'Go on without its result' : 'Go on without their results', at => goOn(at, calls));
     el(box, 'p', 'This deletes nothing and adds no time.', 'hint');

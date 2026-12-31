@@ -1504,7 +1504,7 @@ export const rentalScenarios = {
       [{phase: 'rate_limited', retry_at_ms: Date.now() + 60000}, 'We do not know yet if your choice was saved.']]) {
       await openServer(running(later));
       await start();
-      says('This choice replaces an earlier one about command 57, your deletion request.');
+      says('This choice replaces an earlier one about command 57 and your deletion request.');
       // The answer is lost. Only what the next read shows is said.
       world.answers = {settle_commands: () => { world.machine = machine; return {error: 'lost'}; }};
       q('[id^=m16-open]').click();
