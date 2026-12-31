@@ -6275,6 +6275,18 @@ const lock = () => {
   const previous = worker;
   if (!previous) return;
   worker = undefined;
+  // The worker is told first: no fault in the page's own clearing may leave the vault open.
+  const timer = setTimeout(() => {
+    if (!worker) $('store-explanation').textContent = 'Still locking while the worker finishes a write. You can reload or close the page to stop it and recover at the next unlock.';
+  }, RETIRE_EXPLANATION_MS);
+  previous.addEventListener('message', ({data}) => {
+    if (data?.runtime_retired === true) {
+      clearTimeout(timer);
+      previous.terminate();
+      if (!worker) start();
+    }
+  });
+  previous.postMessage({retire_runtime: true});
   clearWords();
   clearPocInputs();
   $('seed-backup-input').value = reentryDraft = reentryMiss = '';
@@ -6287,17 +6299,6 @@ const lock = () => {
   el('m10-restore-words').value = el('m10-restore-list').value = '';
   clearServerList();
   render({state: 'locking'});
-  const timer = setTimeout(() => {
-    if (!worker) $('store-explanation').textContent = 'Still locking while the worker finishes a write. You can reload or close the page to stop it and recover at the next unlock.';
-  }, RETIRE_EXPLANATION_MS);
-  previous.addEventListener('message', ({data}) => {
-    if (data?.runtime_retired === true) {
-      clearTimeout(timer);
-      previous.terminate();
-      if (!worker) start();
-    }
-  });
-  previous.postMessage({retire_runtime: true});
 };
 const updateTaskPresence = () => worker?.postMessage({task_presence: {
   visible: document.visibilityState === 'visible', online: navigator.onLine,

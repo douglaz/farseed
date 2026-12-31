@@ -1165,6 +1165,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         free = {at: 0};
         registered = {};
         note = '';
+        // The relay entry belongs to the connect page. It goes back before its place here is emptied.
+        workspace.relayAccess();
         for (const slot of Object.values(slots)) { slot.hidden = true; slot.replaceChildren(); }
         painted.clear();
         rented.forget();
