@@ -769,12 +769,14 @@ const render = (store, forceRender = false) => {
 // since a held value can span adjacent text or attributes.
 let aggregateChecked, aggregateRequest;
 // A press that ends while the check hides the page reaches no control. The control under the finger
-// gets it when the page shows again: within a second, and only if it still says the same. A press that
-// begins on the hidden page is not kept: the person does not see what is under the finger.
+// gets it when the page shows again: within a second, if nothing on the page has changed since the finger
+// went up and nothing lies over the control. A press that begins on the hidden page is not kept: the
+// person does not see what is under the finger.
 let pressed, missed;
+const controlAt = (x, y) => document.elementFromPoint(x, y)?.closest('button, a, summary, label, input[type="checkbox"], input[type="radio"]');
 addEventListener('pointerdown', ({clientX, clientY}) => {
   // On the hidden page this finds nothing.
-  const node = document.elementFromPoint(clientX, clientY)?.closest('button, a, summary, label, input[type="checkbox"], input[type="radio"]');
+  const node = controlAt(clientX, clientY);
   pressed = node?.closest(protectedContent) && {node, words: node.textContent};
   missed = undefined;
 }, true);
@@ -783,13 +785,14 @@ addEventListener('click', ({isTrusted, target, clientX, clientY}) => {
   const press = pressed;
   pressed = undefined;
   if (!press || document.body.dataset.withheld !== 'pending' || press.node.contains(target)) return;
-  const {left, right, top, bottom} = press.node.getBoundingClientRect();
-  if (clientX >= left && clientX <= right && clientY >= top && clientY <= bottom) missed = {...press, until: Date.now() + 1000};
+  if (press.node.textContent === press.words && !press.node.disabled) {
+    missed = {node: press.node, x: clientX, y: clientY, page: pageAggregate(), until: Date.now() + 1000};
+  }
 }, true);
 const giveMissedPress = () => {
   const press = missed;
   missed = undefined;
-  if (press?.node.isConnected && press.node.textContent === press.words && Date.now() <= press.until) queueMicrotask(() => press.node.click());
+  if (press && Date.now() <= press.until && pageAggregate() === press.page && controlAt(press.x, press.y) === press.node) queueMicrotask(() => press.node.click());
 };
 const showAggregateState = state => {
   const {activeElement, body} = document;

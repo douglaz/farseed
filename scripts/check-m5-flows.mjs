@@ -2952,19 +2952,27 @@ async function touchWhileChecked(browser, page) {
   await call('Emulation.setTouchEmulationEnabled', {enabled: true});
   const hide = "holdCheck = true; document.querySelector('#tau-poc').title = crypto.randomUUID();";
   const hidden = async () => assert.equal(await page.evaluate("new Promise(done => setTimeout(() => done(document.body.dataset.withheld), 0))"), 'pending', 'the page is hidden');
-  const press = async (label, times, {before = '', between = '', wait = 0}) => {
-    const at = await page.evaluate(`(() => { document.querySelector('#press-me')?.remove(); const b = document.createElement('button');
-      b.id = 'press-me'; b.type = 'button'; b.textContent = 'Press me'; window.presses = 0; b.addEventListener('click', () => presses++);
-      document.querySelector('#tau-poc').prepend(b); b.scrollIntoView({block: 'center'});
+  const press = async (label, times, {before = '', between = '', after = '', lift, wait = 0, found}) => {
+    const at = await page.evaluate(`(() => { for (const old of document.querySelectorAll('[data-press]')) old.remove(); const b = document.createElement('button');
+      b.id = 'press-me'; b.dataset.press = ''; b.type = 'button'; b.textContent = 'Press me'; window.presses = 0; b.addEventListener('click', () => presses++);
+      const p = document.createElement('p'); p.id = 'price'; p.dataset.press = ''; p.textContent = '100 sats'; document.querySelector('#tau-poc').prepend(b, p); b.scrollIntoView({block: 'center'});
       const r = b.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()`);
     await page.evaluate("new Promise(done => setTimeout(done, 50))");
     assert.notEqual(await page.evaluate('document.body.dataset.withheld'), 'pending', `${label}: the page shows first`);
     if (before) { await page.evaluate(before); await hidden(); }
     await call('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [at]});
     if (between) { await page.evaluate(between); await hidden(); }
+    if (lift) await call('Input.dispatchTouchEvent', {type: 'touchMove', touchPoints: [{x: at.x, y: at.y + lift}]});
     await call('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+    if (after) { await page.evaluate("new Promise(done => setTimeout(done, 30))"); await page.evaluate(after); }
     await page.evaluate(`new Promise(done => setTimeout(done, ${100 + wait}))`);
     const early = before || between ? await page.evaluate('presses') : 0;
+    if (found) {
+      // The check finds a held value; the page shows again once a later one is clean.
+      await page.evaluate("answerChecks(false)");
+      assert.equal(await page.evaluate('document.body.dataset.withheld'), 'aggregate', `${label}: the page stays hidden`);
+      await page.evaluate("new Promise(done => { document.querySelector('#tau-poc').title = ''; setTimeout(done, 30); })");
+    }
     await page.evaluate('answerChecks()');
     await page.evaluate("new Promise(done => setTimeout(done, 50))");
     assert.deepEqual([early, await page.evaluate('presses')], [0, times], label);
@@ -2974,6 +2982,13 @@ async function touchWhileChecked(browser, page) {
   await press('a press on the hidden page', 0, {before: hide});
   await press('the button says something else now', 0, {between: `document.querySelector('#press-me').textContent = 'Pay'; ${hide}`});
   await press('the page stayed hidden too long', 0, {between: hide, wait: 1000});
+  await press('the finger ends elsewhere', 0, {between: hide, lift: 6 + 80});
+  await press('a dialog opened under the finger', 0, {between: `const d = document.createElement('dialog'); d.dataset.press = ''; d.textContent = 'Stop?'; document.querySelector('#tau-poc').append(d); d.showModal(); ${hide}`});
+  await press('the amount beside it changed after the finger went up', 0, {between: hide, after: "document.querySelector('#price').textContent = '900 sats'"});
+  await press('the button was hidden meanwhile', 0, {between: hide, after: "document.querySelector('#press-me').style.display = 'none'"});
+  await press('the button was off when the finger went up', 0, {between: `document.querySelector('#press-me').disabled = true; ${hide}`, after: "document.querySelector('#press-me').disabled = false"});
+  await press('the check found a held value', 0, {between: hide, found: true});
+  await press('the button was replaced', 0, {between: hide, after: "const b = document.querySelector('#press-me'); b.replaceWith(b.cloneNode(true))"});
 }
 async function touchWithKeyboard(browser, page, [, fields, button, count, presses = 1], width, height) {
   const call = (method, params) => browser.call(method, params, page.sessionId);
@@ -3061,7 +3076,7 @@ try {
       const script = `window.pageIssues = [];
 window.postedToWorker = [];
 window.heldChecks = [];
-window.answerChecks = () => { window.holdCheck = false; for (const answer of heldChecks.splice(0)) answer(); };
+window.answerChecks = (clean = true) => { window.holdCheck = false; for (const answer of heldChecks.splice(0)) answer(clean); };
 addEventListener('securitypolicyviolation', event => pageIssues.push('CSP violation: ' + event.violatedDirective));
 addEventListener('error', event => pageIssues.push('page error: ' + event.message));
 addEventListener('unhandledrejection', event => pageIssues.push('unhandled rejection: ' + (event.reason?.stack ?? event.reason).split('\\n').slice(0, 4).join(' ')));
@@ -3070,7 +3085,7 @@ window.workers = [];
 globalThis.Worker = class { constructor() { workers.push(this); this.heard = []; } postMessage(message) {
   postedToWorker.push(message);
   if (${name !== 'pageAggregate'} && message.request?.page_aggregate) {
-    const answer = () => this.onmessage({data: {page_aggregate: {request: message.request.page_aggregate.request, clean: true}}});
+    const answer = (clean = true) => this.onmessage({data: {page_aggregate: {request: message.request.page_aggregate.request, clean}}});
     if (window.holdCheck) heldChecks.push(answer); else answer();
   }
 } terminate() {} addEventListener(type, heard) { this.heard.push(heard); } };
