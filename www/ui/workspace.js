@@ -2463,7 +2463,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
 
   function reach(server) {
     const kind = route(server);
-    if (kind === 'relay' && validRelayUrl(server.relay)) return `Via relay ${new URL(server.relay).host}`;
+    // A rented server has no relay program of its own, and is reached through the relay of its order.
+    if ((kind === 'relay' || rented(server.machine)) && validRelayUrl(server.relay)) return `Via relay ${new URL(server.relay).host}`;
     return kind === 'direct' ? 'Direct SSH' : 'SSH route unrecorded';
   }
 

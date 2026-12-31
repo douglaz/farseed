@@ -1220,7 +1220,6 @@ export const rentalScenarios = {
     await release('delete', {phase: 'deletion_accepted'});
     expect('home', 'a deletion does not call the person back');
   },
-  // A paid time that is over stands on Home, first in the list, whatever this phone last read on the server itself.
   // The pass can end before the paid time. Said for a server that is reached with it, and for no other.
   async rentalPassEnd({q, open, expect, check, says, seen, press, send, report, world, owned, running, openServer, visible, shot}) {
     const pass = (status, days) => { world.pass = {status, remaining: 3, expires: Math.floor(Date.now() / 1000) + days * 86400}; };
@@ -1230,6 +1229,7 @@ export const rentalScenarios = {
     await openServer(running());
     says('Your relay pass lasts until');
     check(!renews(), 'no renewal before the page offers one');
+    says('192.0.2.10 · root · Via relay relay.example');
     await press('Add time');
     silent('a pass that outlasts the added time');
     // The server is paid for 20 days, and for 50 with the added time.
@@ -1262,6 +1262,7 @@ export const rentalScenarios = {
     says('At most 11,000 sats');
     silent('more time behind one’s own relay');
   },
+  // A paid time that is over stands on Home, first in the list, whatever this phone last read on the server itself.
   async rentalHomeLabel({check, serve, settled, message, send, posted, iso, running, twoServers}) {
     const {reads, show} = await twoServers();
     // The page asks one server at a time.
