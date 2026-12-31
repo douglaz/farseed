@@ -4,7 +4,8 @@
 // "offer": the size and place to order, by the offer's id, "invitation_file", "invoice_file",
 // "recovery_file": a new file for the recovery code of the balance, which stays,
 // "max_first_sats": the most for the first payment, "max_step_sats": the most that the order and each time
-// of 30 more days may ask to approve, "max_sats": the most for all payments together}
+// of 30 more days may ask to approve, "max_sats": the most for all payments together,
+// "extensions": how often 30 more days are bought, 2 (on each phone) or 1 (on the first only); 2 without it}
 // It pays nothing itself. It writes each invoice to `invoice_file`, prints the amount, and waits for the
 // payment. It stops before an approval or an invoice above its limit. Whatever ends it, it deletes the server
 // through the page, and its last line, “LAST: …”, says whether there is still one. Without that line, ask the
@@ -15,8 +16,8 @@ import {resolve} from 'node:path';
 import {expect, run} from './provisiond-lab.mjs';
 import {journey} from './rental-journey.mjs';
 
-const {api, account, offer, invitation_file, invoice_file, recovery_file, max_first_sats, max_step_sats, max_sats} = JSON.parse(await readFile(process.argv[2], 'utf8'));
-expect(/^http:\/\/127\.0\.0\.1:\d+$/.test(api) && account && /^[\w-]+$/.test(offer) && invitation_file && invoice_file && recovery_file && [max_first_sats, max_step_sats, max_sats].every(most => Number.isSafeInteger(most) && most > 0), 'the settings are not complete');
+const {api, account, offer, invitation_file, invoice_file, recovery_file, max_first_sats, max_step_sats, max_sats, extensions = 2} = JSON.parse(await readFile(process.argv[2], 'utf8'));
+expect(/^http:\/\/127\.0\.0\.1:\d+$/.test(api) && account && /^[\w-]+$/.test(offer) && invitation_file && invoice_file && recovery_file && [max_first_sats, max_step_sats, max_sats].every(most => Number.isSafeInteger(most) && most > 0) && [1, 2].includes(extensions), 'the settings are not complete');
 expect(new Set([invitation_file, invoice_file, recovery_file].map(file => resolve(file))).size === 3, 'the invitation, the invoice and the recovery code need a file each');
 expect(!existsSync(recovery_file), 'the recovery file is there already: it may be the only way to an older balance');
 console.log(`${run} holds the vault. Keep it until the provider has confirmed that there is no server.`);
@@ -30,7 +31,7 @@ function satsOf(invoice) {
   return Math.ceil(parts / 10_000);
 }
 await journey({
-  api, account, offer, real: true, patience: {payment: 900, company: 900, setup: 2700},
+  api, account, offer, extensions, real: true, patience: {payment: 900, company: 900, setup: 2700},
   invitation: async () => (await readFile(invitation_file, 'utf8')).trim(),
   keep: code => writeFile(recovery_file, code + '\n', {mode: 0o600, flag: 'wx'}),
   limit(sats) {

@@ -336,8 +336,9 @@ export async function journey(given) {
       await second.tap('Open balance');
       await press(second, 'I have it. Go on');
       await press(second, machine);
+      await need(second, 'Add time');
     });
-    await walk('more time on the second phone', () => addTime(second));
+    if (world.extensions !== 1) await walk('more time on the second phone', () => addTime(second));
     await walk('the first phone is shut out, and opens the balance again with the recovery code', async () => {
       await press(first, machine);
       await need(first, /This browser can no longer open your balance/);
