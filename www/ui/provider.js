@@ -63,7 +63,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   let cards = [];
   let missing;
   let listed = false;
-  // Whether the balance was read for the list that is on the screen.
+  // The balance is read once at each visit to the list: still to do, and done.
+  let due = false;
   let counted = false;
   // Why the list is empty: sold out, without prices, or nothing that fits.
   let empty;
@@ -579,7 +580,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     } else if (workspace.view() !== from) again(0);
     else if (isOpen()) { show(); again(0); } else await choose();
   }
-  const ordered = () => status.without_server ?? name();
+  const ordered = () => answer?.phase === 'failed' && status.without_server || name();
   const details = () => [`Provider: ${settings.name}`, `Server: ${ordered() ?? 'unavailable'}`,
     `Server at the provider: ${status.machines?.find(server => server.machine === ordered())?.vendor_id ?? answer?.operation?.machine_id ?? 'unavailable'}`,
     `Order: ${answer?.operation?.id ?? answer?.accepted?.id ?? 'unavailable'}`, `Payment request: ${status.last_invoice?.id ?? 'unavailable'}`,
@@ -805,7 +806,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     document.body.dataset.rental = otherOpen() ? 'only' : picked ? 'chosen' : shown.length ? 'beside' : '';
     const bar = shown.length > 0 && Boolean(picked || !others);
     const text = typeof note === 'string' ? note : '';
-    paint(slots.shop, [scene, minimum, note, chosen, bar, settled, listed, empty, others, canList(), counted && money(), shown.map(card => [card.key, card.total, card.offer.size])], () => {
+    paint(slots.shop, [scene, minimum, note, chosen, bar, settled, listed, empty, others, canList(), Boolean(status.account), shown.map(card => [card.key, card.total, card.offer.size])], () => {
       if (text) el(slots.shop, 'p', text).setAttribute('role', 'status');
       if (!settled) {
         const box = el(slots.shop, 'section', '', 'step');
@@ -825,7 +826,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         return;
       }
       if (!canList()) return;
-      if (counted && money()) el(slots.shop, 'p', `Your balance at ${settings.name} has ${sats(money())} sats.`);
+      if (status.account) el(slots.shop, 'p').dataset.rentalBalance = '';
       if (!listed) el(slots.shop, 'p', `Loading the servers of ${settings.name}…`, 'hint').setAttribute('role', 'status');
       else if (!shown.length) {
         const box = el(slots.shop, 'section', '', 'step');
@@ -848,6 +849,9 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       }
       if (bar) button(el(slots.shop, 'div', '', 'sticky-cta'), 'Continue', () => picked ? review(picked) : void (note = 'Choose a server size first.'), {name: 'primary'});
     });
+    // It comes late, so it fills a line that is there already: nothing moves under the finger, and the focus stays.
+    const line = slots.shop.querySelector('[data-rental-balance]');
+    if (line) line.textContent = counted && money() ? `Balance at ${settings.name}: ${sats(money())} sats` : '\u00a0';
   }
   function pick(key) {
     chosen = key;
@@ -1075,6 +1079,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     if (screen === 'shop' && chosen && id('tau-provider-offer').value) chosen = undefined;
     for (const slot of ['shop', 'review', 'approval', 'order']) {
       const on = screen === slot || (slot === 'approval' && screen === 'review');
+      if (slot === 'shop' && on && slots.shop.hidden) { due = true; counted = false; }
       slots[slot].hidden = !on;
       if (!on && painted.has(slots[slot])) { painted.delete(slots[slot]); slots[slot].replaceChildren(); }
     }
@@ -1082,7 +1087,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     if (screen === 'shop') {
       drawShop();
       if (canList() && !listed && !sent() && !busy && !stale && !document.hidden) {
-        counted = false;
+        due = counted = false;
         if (quiet > Date.now()) {
           missing = {phase: 'rate_limited', retry_at_ms: quiet};
           listed = true;
@@ -1090,6 +1095,9 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         }
         // The sizes do not wait for the balance.
         press(async () => { await load(); readBalance(); });
+      } else if (due && listed && !sent() && !stale && !document.hidden) {
+        due = false;
+        readBalance();
       }
     } else {
       document.body.dataset.rental = screen;

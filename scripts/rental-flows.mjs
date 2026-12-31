@@ -827,7 +827,7 @@ export const rentalScenarios = {
     workspace.go('home');
     q('#m2-new').click();
     await serve();
-    says('Your balance at Example Cloud has 4,000 sats.');
+    says('Balance at Example Cloud: 4,000 sats');
     world.machine = {phase: 'no_network'};
     workspace.go('home');
     tap(row);
@@ -878,7 +878,7 @@ export const rentalScenarios = {
     await shot('F2-home');
     tap('#m2-new');
     await serve();
-    says('Your balance at Example Cloud has 11,000 sats.');
+    says('Balance at Example Cloud: 11,000 sats');
     await shot('F2-sizes');
     // A later order fails too, beside an earlier one that may have left a server. The copied text is about the later one.
     world.balance = {available_sats: 4000};
@@ -900,11 +900,22 @@ export const rentalScenarios = {
     says('Nothing was bought. Your 4,000 sats are in your balance.');
     world.answers = {read: ({request}) => (request.read === 'balance' ? undefined : {offers: world.offers})};
     await press('Choose a server');
-    check(cards().length && !/Loading the servers|4,000 sats\./.test(seen()), `the sizes, and no old balance: ${seen().replace(/\s+/g, ' ')}`);
+    check(cards().length && !/Loading the servers|4,000 sats/.test(seen()), `the sizes, and no old balance: ${seen().replace(/\s+/g, ' ')}`);
     world.answers = {};
+    // It comes while the person chooses: the choice keeps its place and the focus.
+    cards().at(-1).click();
+    const at = cards().at(-1).getBoundingClientRect().top;
     message({provisiond: {request: posted().map(item => item.request?.provisiond).filter(item => item?.ask.request?.read === 'balance').at(-1).request, available_sats: 300}});
     await serve();
-    says('Your balance at Example Cloud has 300 sats.');
+    says('Balance at Example Cloud: 300 sats');
+    check(document.activeElement === cards().at(-1) && cards().at(-1).getBoundingClientRect().top === at, 'nothing moves');
+    // The next visit reads it again, also when the sizes are there already.
+    world.balance = {available_sats: 200};
+    workspace.go('home');
+    await serve();
+    q('#m2-new').click();
+    await serve();
+    says('Balance at Example Cloud: 200 sats');
   },
   // ARC-30: the smallest first payment, on the review and beside the invoice.
   async rentalSmallestPayment({open, says, orderSmall, world, account, cards, press, tap, serve}) {
