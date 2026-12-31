@@ -11,9 +11,10 @@ import {pathToFileURL} from 'node:url';
 
 const pause = ms => new Promise(done => setTimeout(done, ms));
 
-export async function openPhone(profile) {
+// `options`: more of the browser's own options, such as a test certificate it may trust.
+export async function openPhone(profile, options = []) {
   const chrome = spawn(process.env.CHROME, ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-sync', '--disable-background-networking',
-    '--disable-component-update', '--disable-gpu', '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], {stdio: ['ignore', 'ignore', 'pipe']});
+    '--disable-component-update', '--disable-gpu', '--remote-debugging-port=0', ...options, '--user-data-dir=' + profile, 'about:blank'], {stdio: ['ignore', 'ignore', 'pipe']});
   const endpoint = await new Promise((done, fail) => {
     chrome.once('exit', code => fail(Error(`Chromium exited (${code})`)));
     createInterface({input: chrome.stderr}).on('line', line => { const at = /DevTools listening on (\S+)/.exec(line); if (at) done(at[1]); });

@@ -1,127 +1,17 @@
 #!/usr/bin/env node
 // Manual loopback exercise of the served worker and the provider's disposable regtest lab.
 // Run within a capped unit. Set RUNDIR, CHROME and the provider's development-shell tools.
-import {execFileSync, spawn} from 'node:child_process';
-import {X509Certificate, createHash, randomUUID} from 'node:crypto';
-import {createServer, request} from 'node:http';
-import {createServer as createTlsServer} from 'node:https';
-import {createReadStream} from 'node:fs';
-import {mkdir, mkdtemp, open, readFile, stat, writeFile} from 'node:fs/promises';
-import {dirname, extname, isAbsolute, join, resolve, sep} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {execFileSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {readFile, writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {launchBrowser} from './offline-page.mjs';
+import {customer, data, expect, firstPort, host, labEnv, localApi, operator, payRegtest, run, standIn, startApp, startFront, startLab, stopLab, venueRate, waitFor} from './provisiond-lab.mjs';
 
-const pin = 'd9b8f251e5e7357c1b8a79af4e5a186573665e30';
-const host = '127.0.0.1';
-const work = process.env.RUNDIR;
-const source = process.argv[2];
-const firstPort = Number(process.argv[3] ?? '25480');
-const served = resolve(dirname(fileURLToPath(import.meta.url)), '../dist/served');
-if (!work || !isAbsolute(work) || !source || !Number.isInteger(firstPort) ||
-    firstPort < 1024 || firstPort > 65500 || process.argv.length > 4) {
-  console.error('Usage: RUNDIR=/absolute/run node scripts/check-provisiond-lab.mjs /provider/source [first-port]');
-  process.exit(2);
-}
-process.umask(0o077);
-const run = await mkdtemp(join(work, 'provisiond-lab-'));
-const checkout = join(run, 'source');
-const data = join(run, 'lab');
-const venueRate = join(run, 'venue-rate');
-const labEnv = {...process.env, TMPDIR:run, CARGO_TARGET_DIR:join(work, 'provisiond-lab-target'),
-  CARGO_PROFILE_DEV_DEBUG:'0', PYTHONDONTWRITEBYTECODE:'1', LEAN_ABORT_ON_PANIC:'1',
-  LAB_VENUE_RATE:venueRate};
-const standIn = `http://${host}:${firstPort + 9}`;
-const customer = `http://${host}:${firstPort + 10}`;
-const operator = `http://${host}:${firstPort + 13}`;
 const record = name => console.log(name);
-const expect = (condition, message) => { if (!condition) throw Error(message); };
 let current = 'setup';
-let browser, lab, labExited;
-const servers = [];
-
-async function waitFor(check, message, seconds = 45) {
-  const deadline = Date.now() + seconds * 1000;
-  while (Date.now() < deadline) {
-    const value = await check();
-    if (value) return value;
-    await delay(500);
-  }
-  throw Error(message);
-}
-
-async function localApi(origin, path, body, token, key) {
-  const reply = await fetch(origin + path, {
-    method: body === undefined ? 'GET' : 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
-    headers: {...(body === undefined ? {} : {'Content-Type':'application/json'}),
-      ...(token ? {Authorization:`Bearer ${token}`} : {}),
-      ...(key ? {'Idempotency-Key':key} : {})},
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  return {status:reply.status, value:await reply.json().catch(() => null)};
-}
-
-async function startLab() {
-  await mkdir(checkout);
-  const archive = join(run,'source.tar');
-  const output = await open(archive,'wx');
-  try {
-    execFileSync('git', ['-C', source, 'archive', pin, 'Cargo.toml', 'Cargo.lock', 'build.rs',
-      'crates', 'lean', 'migrations', 'src', 'tests', 'tools/regtest'],
-    {stdio:['ignore',output.fd,'inherit']});
-  } finally {
-    await output.close();
-  }
-  execFileSync('tar', ['-xf', archive, '-C', checkout], {env:labEnv});
-  await writeFile(venueRate, '1');
-  // Use the provider's lab entry point with short catalogue and pricing intervals and an enabled grace.
-  const entry = `
-from decimal import Decimal
-import os
-from pathlib import Path
-import sys
-sys.path.insert(0, "tools/regtest")
-import exchange, hetzner, lab, service
-account = hetzner.account
-hetzner.account = lambda *args: account(*args, grace_seconds=150)
-rates = hetzner.Hetzner.rates
-def short_rate_window(self):
-    settings = rates(self)
-    settings['currencies']['USD']['window_seconds'] = 60
-    return settings
-hetzner.Hetzner.rates = short_rate_window
-rate = Path(os.environ['LAB_VENUE_RATE'])
-class AdjustableTrades(dict):
-    def __getitem__(self, venue):
-        price = super().__getitem__(venue)
-        return str(Decimal(price) * 2) if venue != 'dollar' and rate.read_text() == '2' else price
-class AdjustableExchange(exchange.Exchange):
-    def __init__(self, port):
-        super().__init__(port)
-        self.trades = AdjustableTrades(self.trades)
-exchange.Exchange = AdjustableExchange
-service.PARAMETERS.update(listing_refresh_seconds=7, listing_age_seconds=120, rederivation_seconds=3)
-sys.exit(lab.main())
-`;
-  lab = spawn('python3', ['-c', entry, '--dir', data, '--port', String(firstPort),
-    '--provider', 'hetzner', '--lightning-only'],
-  {cwd:checkout, env:labEnv, stdio:['ignore','pipe','inherit']});
-  labExited = new Promise(resolve => {
-    lab.once('exit', (code, signal) => resolve(`provider lab exited (${code ?? signal})`));
-    lab.once('error', () => resolve('provider lab could not be started'));
-  });
-  await Promise.race([
-    new Promise(resolve => {
-      let output = '';
-      lab.stdout.setEncoding('utf8').on('data', chunk => {
-        output = (output + chunk).slice(-4096);
-        if (/^ready in \d+ s$/m.test(output)) resolve();
-      });
-    }),
-    labExited.then(reason => { throw Error(reason); }),
-    delay(55 * 60_000, null, {ref:false}).then(() => { throw Error('provider lab startup exceeded 55 minutes'); }),
-  ]);
-}
+let browser;
 
 function labSql(input, variables) {
   const bindings = Object.entries(variables).flatMap(([name, value]) => ['-v', name + '=' + value]);
@@ -173,117 +63,10 @@ function expireFractionalRunway(machine) {
 `, {machine});
 }
 
-async function listen(server) {
-  servers.push(server);
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, host, resolve);
-  });
-  return server.address().port;
-}
-
 async function browserTransport() {
-  const keyFile = join(run, 'loopback.key');
-  const certFile = join(run, 'loopback.crt');
-  execFileSync('openssl', ['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
-    '-subj','/CN=127.0.0.1','-addext','subjectAltName=IP:127.0.0.1',
-    '-keyout',keyFile,'-out',certFile], {stdio:'ignore', env:labEnv});
-  const cert = await readFile(certFile);
-  const spki = new X509Certificate(cert).publicKey.export({type:'spki',format:'der'});
-  const certificatePin = createHash('sha256').update(spki).digest('base64');
   const routed = {counts:new Map(), responses:new Map(), drop:null, dropBefore:null, redirect:false, redirected:0, authorization:null, beforeCreate:null, held:null};
-  const gateway = createTlsServer({cert,key:await readFile(keyFile)}, async (incoming, outgoing) => {
-    const target = new URL(incoming.url, customer);
-    if (target.origin !== customer || !target.pathname.startsWith('/v1/')) {
-      if (target.pathname === '/redirect-check') routed.redirected += 1;
-      outgoing.writeHead(404).end();
-      return;
-    }
-    const path = target.pathname;
-    const name = `${incoming.method} ${path}`;
-    routed.counts.set(name, (routed.counts.get(name) ?? 0) + 1);
-    if (name === 'GET /v1/balance') {
-      routed.authorization = incoming.headers.authorization;
-      if (routed.redirect) {
-        routed.redirect = false;
-        outgoing.writeHead(302, {'Access-Control-Allow-Origin':'*', Location:'/redirect-check'}).end();
-        return;
-      }
-    }
-    if (routed.dropBefore === name) {
-      routed.dropBefore = null;
-      routed.responses.delete(name);
-      outgoing.destroy();
-      return;
-    }
-    if (routed.held === name) {
-      routed.held = null;
-      return;
-    }
-    const depositReply = name === 'POST /v1/deposits' ? routed.depositReply : null;
-    if (depositReply) routed.depositReply = null;
-    const drop = routed.drop === name;
-    if (drop) routed.drop = null;
-    try {
-      if (name === 'POST /v1/machines' && routed.beforeCreate) {
-        const arrange = routed.beforeCreate;
-        routed.beforeCreate = null;
-        await arrange();
-      }
-    } catch {
-      outgoing.destroy();
-      return;
-    }
-    const upstream = request(target, {method:incoming.method, headers:{...incoming.headers,host:target.host}}, reply => {
-      routed.responses.set(name, reply.statusCode);
-      if (drop) {
-        let body = '';
-        reply.setEncoding('utf8');
-        reply.on('data', chunk => { if (body.length < 8192) body += chunk; });
-        reply.on('end', () => {
-          try {
-            const error = JSON.parse(body).error;
-            if (error?.kind) routed.droppedError = [error.kind, error.details?.field, error.details?.reason]
-              .filter(value => typeof value === 'string' && !value.includes('pvd_') && /^[a-z0-9_/-]{1,80}$/.test(value)).join(' ');
-          } catch { /* Only a structured refusal is diagnostic. */ }
-          outgoing.destroy();
-        });
-      } else {
-        const forward = () => {
-          if (outgoing.destroyed) {
-            reply.resume();
-            return;
-          }
-          outgoing.writeHead(reply.statusCode, reply.headers);
-          reply.pipe(outgoing);
-        };
-        if (depositReply) void depositReply.then(forward);
-        else forward();
-      }
-    });
-    upstream.on('error', () => outgoing.destroy());
-    incoming.pipe(upstream);
-  });
-  const providerOrigin = `https://${host}:${await listen(gateway)}`;
-  const app = createServer(async (req, res) => {
-    if (req.url === '/') {
-      res.writeHead(200, {'Content-Type':'text/html'}).end('<!doctype html><meta charset="utf-8"><title>Regtest</title>');
-      return;
-    }
-    try {
-      const path = resolve(served, '.' + new URL(req.url, 'http://loopback').pathname);
-      if (!path.startsWith(served + sep)) throw Error('invalid path');
-      const types = {'.js':'text/javascript','.wasm':'application/wasm','.json':'application/json'};
-      const file = await stat(path);
-      if (!file.isFile()) throw Error('missing file');
-      res.writeHead(200, {'Content-Type':types[extname(path)] ?? 'application/octet-stream',
-        'Content-Length':file.size});
-      createReadStream(path).pipe(res);
-    } catch {
-      res.writeHead(404).end();
-    }
-  });
-  const appOrigin = `http://${host}:${await listen(app)}`;
+  const {origin:providerOrigin, certificatePin} = await startFront(routed);
+  const appOrigin = await startApp({'/':'<!doctype html><meta charset="utf-8"><title>Regtest</title>'});
   browser = await launchBrowser(run, 'browser', ['--no-proxy-server',
     '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
     '--ignore-certificate-errors-spki-list=' + certificatePin]);
@@ -440,11 +223,6 @@ try {
   const funding = await activate(false);
   const invoice = funding.deposit?.lightning?.invoice;
   expect(invoice?.startsWith('lnbcrt') && count() === 2, 'late regtest invoice unavailable after reopen');
-  const payRegtest = invoice => {
-    expect(invoice?.startsWith('lnbcrt'), 'regtest invoice unavailable');
-    execFileSync('python3',[join(checkout,'tools/regtest/network.py'),'--dir',join(data,'network'),
-      'pay-invoice',invoice], {cwd:checkout, env:labEnv, stdio:'ignore', timeout:60_000});
-  };
   payRegtest(invoice);
   await waitFor(async () => (await activate(false)).available_sats >= funding.deposit.requested_sats,
     'activation did not return the credited balance');
@@ -709,12 +487,5 @@ try {
   process.exitCode = 1;
 } finally {
   await browser?.close();
-  for (const server of servers) {
-    server.closeAllConnections();
-    await new Promise(resolve => server.close(resolve));
-  }
-  if (lab && lab.exitCode === null && lab.signalCode === null) {
-    lab.kill('SIGTERM');
-    await labExited;
-  }
+  await stopLab();
 }
