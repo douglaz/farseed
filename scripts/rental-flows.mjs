@@ -1096,6 +1096,17 @@ export const rentalScenarios = {
     await press('Try again');
     says('At most 11,000 sats.');
     check(!seen().includes('does not answer') && asked() === before + 1, 'one more question');
+    // A payment that goes on after the page was hidden is no silent provider.
+    await openServer(running({extension: {phase: 'extension_approved', approval: {modes: []}}}));
+    world.more = () => undefined;
+    await press('Go on with adding time');
+    hide(true);
+    hide(false);
+    for (let drawn = 0; drawn < 2; drawn++) {
+      send(report(owned()));
+      await serve();
+    }
+    check(!seen().includes('does not answer'), 'the payment goes on');
   },
   // After an error the page says what the worker shows, and no more.
   async rentalErrors({q, open, check, says, seen, press, world, running, owned, openServer, iso, unpinned}) {

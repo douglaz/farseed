@@ -470,7 +470,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
       if (!still(here)) background(readAll);
       else {
         // A price that was asked for before the page was hidden is asked for again only on a press.
-        if (here.job === 'time' && !here.price && !here.paid) here.price = {answer: {phase: 'no_network'}};
+        if (here.job === 'time' && !here.price && !here.paid && !here.going) here.price = {answer: {phase: 'no_network'}};
         soon(here.going ? at => pay(at) : read);
       }
     },
