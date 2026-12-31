@@ -529,22 +529,8 @@ impl<S: Storage> Store<S> {
                         });
                     }
                 }
-                let mut plan = *plan.clone();
-                // Older approvals could record a deposit from another balance at this origin.
-                if plan.prior_deposit.as_ref().is_some_and(|key| {
-                    self.provisiond_attempts.get(key).is_some_and(|attempt| {
-                        attempt.intent.mutation == Mutation::Deposit
-                            && attempt.intent.origin == plan.origin
-                            && attempt.intent.tenant != plan.account
-                    })
-                }) {
-                    plan.prior_deposit = self
-                        .provisiond_latest_deposits
-                        .get(&plan.balance_key())
-                        .cloned();
-                }
                 Purchase {
-                    plan,
+                    plan: *plan.clone(),
                     failed: None,
                     endpoint: None,
                     vendor_machine: None,

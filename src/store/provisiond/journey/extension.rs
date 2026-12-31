@@ -238,19 +238,10 @@ impl<S: Storage> Store<S> {
         self.provisiond_extensions
             .get(key)
             .is_some_and(|extension| {
-                extension.origin == intent.origin && extension.enrollment == intent.tenant
+                extension.approval_key == key
+                    && extension.origin == intent.origin
+                    && extension.enrollment == intent.tenant
             })
-    }
-
-    pub(in crate::store::provisiond) fn balance_has_extension_approval(
-        &self,
-        intent: &ProvisiondIntent,
-    ) -> bool {
-        self.provisiond_extensions.values().any(|extension| {
-            extension.origin == intent.origin
-                && extension.enrollment == intent.tenant
-                && extension.before.is_none()
-        })
     }
 
     fn latest_extension(&self, purchase: &Purchase) -> Option<&Extension> {

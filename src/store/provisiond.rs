@@ -89,10 +89,6 @@ pub struct ProvisiondRefusal {
 pub(crate) enum Record {
     Sent(ProvisiondIntent),
     Extension(ExtensionRecord),
-    DepositBefore {
-        intent: ProvisiondIntent,
-        deadline_ms: u64,
-    },
     DepositRequested {
         intent: ProvisiondIntent,
         extension: Option<ExtensionFunding>,
@@ -150,7 +146,6 @@ pub(super) struct Attempt {
     retry_at_ms: Option<u64>,
     unanswered_at_ms: Option<u64>,
     extension_funding: Option<ExtensionFunding>,
-    unbound_extension_deposit: bool,
     earlier_unanswered: bool,
     refusal: Option<ProvisiondRefusal>,
     accepted: Option<Value>,
@@ -171,11 +166,9 @@ impl Attempt {
         {
             deposit["lightning"]["invoice"] = Value::Null;
             deposit["funding_window_ended"] = json!(true);
-        } else if self.unbound_extension_deposit
-            || self.extension_funding.as_ref().is_some_and(|funding| {
-                proof.is_none_or(|proof| proof.approval_key != funding.approval_key)
-            })
-        {
+        } else if self.extension_funding.as_ref().is_some_and(|funding| {
+            proof.is_none_or(|proof| proof.approval_key != funding.approval_key)
+        }) {
             deposit["lightning"]["invoice"] = Value::Null;
             deposit["extension_approval_required"] = json!(true);
         }
@@ -186,37 +179,29 @@ impl<S: Storage> Store<S> {
     fn provisiond_projection(&self, record: &Record) -> Result<Attempt, String> {
         let attempt = match record {
             Record::BalanceObserved(_) | Record::Extension(_) => return Err(REFUSED.into()),
-            Record::Sent(intent)
-            | Record::DepositBefore { intent, .. }
-            | Record::DepositRequested { intent, .. } => {
-                let (extension_funding, unbound_extension_deposit) = match record {
-                    Record::DepositRequested { extension, .. } => {
-                        if intent.mutation != provisiond::Mutation::Deposit
-                            || extension.as_ref().is_some_and(|funding| {
-                                !self.funding_approval_matches(intent, &funding.approval_key)
-                            })
-                        {
-                            return Err(REFUSED.into());
-                        }
-                        (extension.clone(), false)
+            Record::Sent(intent) | Record::DepositRequested { intent, .. } => {
+                use provisiond::Mutation::{Create, Delete, Deposit};
+                let extension_funding = match record {
+                    Record::Sent(_) if matches!(intent.mutation, Create | Delete) => None,
+                    Record::DepositRequested { extension, .. }
+                        if intent.mutation == Deposit
+                            && extension.as_ref().is_none_or(|funding| {
+                                self.funding_approval_matches(intent, &funding.approval_key)
+                            }) =>
+                    {
+                        extension.clone()
                     }
-                    Record::DepositBefore { deadline_ms, .. } => {
-                        if intent.mutation != provisiond::Mutation::Deposit || *deadline_ms == 0 {
-                            return Err(REFUSED.into());
-                        }
-                        (None, true)
-                    }
-                    _ => (
-                        None,
-                        intent.mutation == provisiond::Mutation::Deposit
-                            && self.balance_has_extension_approval(intent),
-                    ),
+                    _ => return Err(REFUSED.into()),
                 };
                 if !intent.valid() {
                     return Err(REFUSED.into());
                 }
                 let prior = self.provisiond_attempts.get(&intent.key);
-                if prior.is_some_and(|prior| &prior.intent != intent || prior.accepted.is_some()) {
+                if prior.is_some_and(|prior| {
+                    intent.mutation == Deposit
+                        || &prior.intent != intent
+                        || prior.accepted.is_some()
+                }) {
                     return Err(REFUSED.into());
                 }
                 Attempt {
@@ -232,7 +217,6 @@ impl<S: Storage> Store<S> {
                     retry_at_ms: None,
                     unanswered_at_ms: None,
                     extension_funding,
-                    unbound_extension_deposit,
                     earlier_unanswered: prior
                         .is_some_and(|prior| prior.earlier_unanswered || prior.refusal.is_none()),
                     refusal: None,
@@ -370,11 +354,7 @@ impl<S: Storage> Store<S> {
     }
 
     fn apply_provisiond(&mut self, record: &Record, attempt: Attempt) {
-        if let Record::Sent(intent)
-        | Record::DepositBefore { intent, .. }
-        | Record::DepositRequested { intent, .. } = record
-            && intent.mutation == provisiond::Mutation::Deposit
-        {
+        if let Record::DepositRequested { intent, .. } = record {
             self.provisiond_latest_deposits.insert(
                 (intent.origin.clone(), intent.tenant.clone()),
                 intent.key.clone(),
