@@ -1271,7 +1271,6 @@ fn provisiond_lost_delete_stops_contact_only_after_exact_deletion_evidence() {
         vendor_id: id.into(),
         acknowledge_destruction: true,
         abandon_unfinished: true,
-        session: None,
         modes: vec![],
     };
     let before = api.requests.len();
@@ -1293,6 +1292,20 @@ fn provisiond_lost_delete_stops_contact_only_after_exact_deletion_evidence() {
     assert_eq!(view["deletion"]["phase"], "deletion_unknown");
     assert_eq!(view["phase"], "stopped");
 
+    // The exact read ends the server's duties only once it is recorded.
+    api.reply(200, json!({"operations":[],"next_cursor":null}));
+    api.reply(200, machine("deleted"));
+    store.storage.fault(Fault::Fail(4));
+    assert!(
+        block_on(store.provisiond_machine_status(&mut api, ORIGIN, "machine-a", 2150)).is_err()
+    );
+    let mut store = reopen(&store);
+    assert_ne!(
+        store
+            .dispatch
+            .check_contact(&crate::dispatch::Target::Entry("machine-a".into())),
+        Err(crate::dispatch::RequestRefusal::Deleted)
+    );
     api.reply(200, json!({"operations":[],"next_cursor":null}));
     api.reply(200, machine("deleted"));
     balance(&mut api, 800);
@@ -1700,7 +1713,6 @@ fn unfinished_delete() -> DeleteApproval {
         vendor_id: MACHINE.into(),
         acknowledge_destruction: true,
         abandon_unfinished: true,
-        session: None,
         modes: vec![],
     }
 }
@@ -1832,7 +1844,6 @@ fn provisiond_review_disposed_unsent_delete_uses_a_new_intent() {
         vendor_id: MACHINE.into(),
         acknowledge_destruction: true,
         abandon_unfinished: true,
-        session: None,
         modes: vec![],
     };
     let before = api.requests.len();
@@ -1931,6 +1942,7 @@ fn extension_approval() -> super::journey::extension::ExtendApproval {
         additional_seconds: 120,
         max_commitment_sats: 100,
         acknowledge_extension: true,
+        modes: vec![],
     }
 }
 
@@ -2047,7 +2059,6 @@ fn provisiond_extension_late_answer_leaves_the_next_call_open() {
                 vendor_id: MACHINE.into(),
                 acknowledge_destruction: true,
                 abandon_unfinished: true,
-                session: None,
                 modes: vec![],
             },
             2001
@@ -2084,47 +2095,48 @@ fn provisiond_extension_settles_only_guaranteed_refusals() {
 }
 
 #[test]
-fn provisiond_rate_limited_extension_retries_only_on_a_new_press() {
+fn provisiond_rate_limited_extension_needs_a_new_approval() {
     let (mut store, mut api, _) = review_pending_handover();
     let first = approve_extension(&mut store, &mut api);
-    let runway = runway_view("2027-01-01T00:00:00Z");
-    let advance = |store: &mut Store<MemoryStorage>, api: &mut Script, at| {
-        block_on(store.provisiond_advance_extension(api, ORIGIN, "machine-a", false, at)).unwrap()
-    };
-    api.reply(200, runway.clone());
-    balance(&mut api, 100);
-    api.reply(
-        429,
-        json!({"error":{"kind":"rate_limited","message":"pacing","retryable":true,
-        "details":{"retry_after_ms":1000}}}),
+    let limited = send_extension(
+        &mut store,
+        &mut api,
+        Some((
+            429,
+            json!({"error":{"kind":"rate_limited","message":"pacing","retryable":true,
+            "details":{"retry_after_ms":1000}}}),
+        )),
     );
-    api.replies
-        .back_mut()
-        .unwrap()
-        .as_mut()
-        .unwrap()
-        .received_at_ms = 1500;
-    let limited = advance(&mut store, &mut api, 1001);
     assert_eq!(limited["phase"], "extension_refused");
-    assert_eq!(limited["retry_at_ms"], 2500);
+    let at = limited["retry_at_ms"].as_u64().unwrap();
     let mut store = reopen(&store);
     let before = api.requests.len();
-    assert_eq!(advance(&mut store, &mut api, 2499)["retry_at_ms"], 2500);
+    let early = block_on(store.provisiond_approve_extension(
+        &mut api,
+        ORIGIN,
+        extension_approval(),
+        at - 1,
+    ))
+    .unwrap();
+    assert_eq!(early["retry_at_ms"], at);
     assert_eq!(api.requests.len(), before);
+    // The settled approval sends nothing more, however late it is pressed.
+    let runway = runway_view("2027-01-01T00:00:00Z");
     api.reply(200, runway.clone());
-    balance(&mut api, 100);
-    api.reply(200, runway);
-    let accepted = advance(&mut store, &mut api, 2500);
+    let spent =
+        block_on(store.provisiond_advance_extension(&mut api, ORIGIN, "machine-a", false, at))
+            .unwrap();
+    assert_eq!(spent["phase"], "extension_refused");
+    assert!(api.requests[before..].iter().all(|r| r.1.is_none()));
+
+    api.reply(200, runway.clone());
+    let next =
+        block_on(store.provisiond_approve_extension(&mut api, ORIGIN, extension_approval(), at))
+            .unwrap();
+    assert_ne!(next["extension_key"], first);
+    let accepted = send_extension(&mut store, &mut api, Some((200, runway)));
     assert_eq!(accepted["phase"], "extension_accepted");
     assert_eq!(accepted["approval"], limited["approval"]);
-    assert_ne!(accepted["extension_key"], first);
-    assert_eq!(
-        api.requests[before..]
-            .iter()
-            .filter(|r| r.0.ends_with("/extend-runway"))
-            .count(),
-        1
-    );
 }
 
 #[test]
@@ -2300,6 +2312,7 @@ fn provisiond_extension_funding_keeps_grace_and_the_approved_send_separate() {
         additional_seconds: 120,
         max_commitment_sats: 100,
         acknowledge_extension: true,
+        modes: vec![],
     };
     block_on(store.provisiond_approve_extension(&mut api, ORIGIN, approval, 1000)).unwrap();
     let advance = |store: &mut Store<MemoryStorage>, api: &mut Script, now| {
@@ -2404,6 +2417,112 @@ fn provisiond_server_is_saved_once_its_certificate_is_removed() {
         assert_eq!(store.poc_target("machine-a"), Some(&wanted));
         block_on(store.poc_bind("machine-a")).unwrap();
     }
+}
+
+fn saved_server() -> (Store<MemoryStorage>, Script) {
+    let (mut store, api, endpoint) = review_pending_handover();
+    accept_certificate(&mut store, &endpoint);
+    block_on(store.host_certificate_removed("machine-a", 0)).unwrap();
+    (store, api)
+}
+
+#[test]
+fn provisiond_saved_server_is_deleted_outside_a_session_by_its_own_approval() {
+    use crate::modes::Mode::NoArtifactPin;
+    let approval = || DeleteApproval {
+        abandon_unfinished: false,
+        ..unfinished_delete()
+    };
+    let refused = |store: &mut Store<MemoryStorage>, api: &mut Script, approval| {
+        let before = api.requests.len();
+        assert!(block_on(store.provisiond_delete(api, ORIGIN, approval, 2000)).is_err());
+        assert_eq!(api.requests.len(), before);
+    };
+    let (mut store, mut api) = saved_server();
+    refused(&mut store, &mut api, unfinished_delete());
+    let named = |vendor_id: &str, modes| DeleteApproval {
+        vendor_id: vendor_id.into(),
+        modes,
+        ..approval()
+    };
+    refused(&mut store, &mut api, named(OP, vec![]));
+    refused(&mut store, &mut api, named(MACHINE, vec![NoArtifactPin]));
+    store.unpinned_machines.insert("machine-a".into());
+    refused(&mut store, &mut api, approval());
+    store.unpinned_machines.clear();
+    // The same balance and a list that names the server do not make it this vault's order.
+    let list = store.server_list().unwrap()["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut other = ready();
+    account(&mut other);
+    assert_eq!(block_on(other.adopt_servers(&list)).unwrap(), ["machine-a"]);
+    refused(&mut other, &mut api, approval());
+
+    // Approved, but the send was not recorded: a session bound in between still refuses it.
+    store.storage.fault(Fault::Fail(4));
+    refused(&mut store, &mut api, approval());
+    let mut store = reopen(&store);
+    assert_eq!(store.dispatch.call_ids().len(), 1);
+    let session = block_on(store.poc_bind("machine-a")).unwrap();
+    refused(&mut store, &mut api, approval());
+    let mut store = reopen(&store);
+    refused(&mut store, &mut api, approval());
+    block_on(store.end_session(&session)).unwrap();
+
+    api.replies.push_back(None);
+    let view = block_on(store.provisiond_delete(&mut api, ORIGIN, approval(), 2000)).unwrap();
+    assert_eq!(view["unknown"], true);
+    // The recorded send spends the approval. Another press only reads.
+    let mut store = reopen(&store);
+    api.reply(200, json!({"operations":[],"next_cursor":null}));
+    api.replies.push_back(None);
+    api.replies.push_back(None);
+    let view = block_on(store.provisiond_delete(&mut api, ORIGIN, approval(), 2001)).unwrap();
+    assert_eq!(view["deletion"]["phase"], "deletion_unknown");
+    assert_eq!(view["offer"]["id"], offer()["id"]);
+    let sent = api.requests.iter();
+    let sent = sent.filter(|r| r.0.ends_with("/actions/delete")).count();
+    assert_eq!(sent, 1);
+}
+
+#[test]
+fn provisiond_extension_goes_while_a_session_holds_the_server() {
+    use crate::modes::Mode::NoArtifactPin;
+    let (mut store, mut api) = saved_server();
+    let session = block_on(store.poc_bind("machine-a")).unwrap();
+    for (vendor_id, modes) in [(OP, vec![]), (MACHINE, vec![NoArtifactPin])] {
+        let mut wrong = extension_approval();
+        wrong.vendor_id = vendor_id.into();
+        wrong.modes = modes;
+        api.reply(200, runway_view("2027-01-01T00:00:00Z"));
+        assert!(
+            block_on(store.provisiond_approve_extension(&mut api, ORIGIN, wrong, 1000)).is_err()
+        );
+        api.replies.clear();
+    }
+    approve_extension(&mut store, &mut api);
+    // A mode that stands since the approval was not restated in it.
+    store.unpinned_machines.insert("machine-a".into());
+    let before = api.requests.len();
+    assert!(
+        block_on(store.provisiond_advance_extension(&mut api, ORIGIN, "machine-a", false, 1001))
+            .is_err()
+    );
+    assert_eq!(api.requests.len(), before);
+    store.unpinned_machines.clear();
+    let sent = send_extension(&mut store, &mut api, None);
+    assert_eq!(sent["phase"], "extension_open");
+    let mut store = reopen(&store);
+    let before = api.requests.len();
+    api.reply(200, runway_view("2027-01-01T00:02:00Z"));
+    let again =
+        block_on(store.provisiond_advance_extension(&mut api, ORIGIN, "machine-a", false, 1002))
+            .unwrap();
+    assert_eq!(again["phase"], "extension_open");
+    assert!(api.requests[before..].iter().all(|r| r.1.is_none()));
+    assert!(!store.stored_session(&session).unwrap().ended.get());
 }
 
 #[test]

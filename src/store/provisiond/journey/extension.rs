@@ -11,6 +11,8 @@ pub(crate) struct ExtendApproval {
     pub additional_seconds: u64,
     pub max_commitment_sats: u64,
     pub acknowledge_extension: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modes: Vec<crate::modes::Mode>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -81,11 +83,6 @@ pub(crate) enum ExtensionRecord {
         key: String,
         before: ExtensionRead,
     },
-    Retry {
-        key: String,
-        next_key: String,
-        at_ms: u64,
-    },
     Answered {
         key: String,
         answer: ExtensionAnswer,
@@ -105,7 +102,6 @@ pub(in crate::store) struct Extension {
     origin: String,
     enrollment: String,
     key: String,
-    approval_key: String,
     approval: ExtendApproval,
     read: ExtensionRead,
     sequence: usize,
@@ -238,9 +234,7 @@ impl<S: Storage> Store<S> {
         self.provisiond_extensions
             .get(key)
             .is_some_and(|extension| {
-                extension.approval_key == key
-                    && extension.origin == intent.origin
-                    && extension.enrollment == intent.tenant
+                extension.origin == intent.origin && extension.enrollment == intent.tenant
             })
     }
 
@@ -376,7 +370,6 @@ impl<S: Storage> Store<S> {
                     origin: origin.clone(),
                     enrollment: enrollment.clone(),
                     key: key.clone(),
-                    approval_key: key.clone(),
                     approval: approval.clone(),
                     read: read.clone(),
                     sequence: self.provisiond_extensions.len(),
@@ -387,7 +380,6 @@ impl<S: Storage> Store<S> {
                 });
             }
             ExtensionRecord::Sent { key, .. }
-            | ExtensionRecord::Retry { key, .. }
             | ExtensionRecord::Answered { key, .. }
             | ExtensionRecord::RevivalObserved { key, .. }
             | ExtensionRecord::Disposed { key, .. } => key,
@@ -398,28 +390,6 @@ impl<S: Storage> Store<S> {
             .cloned()
             .ok_or(REFUSED)?;
         match record {
-            ExtensionRecord::Retry {
-                next_key, at_ms, ..
-            } => {
-                let purchase =
-                    self.extension_purchase(&extension.origin, &extension.approval.machine)?;
-                if self.provisiond_extensions.contains_key(next_key)
-                    || self.provisiond_attempts.contains_key(next_key)
-                    || !provisioning::valid_order_id(next_key)
-                    || extension
-                        .retry_at()
-                        .is_none_or(|retry_at| *at_ms < retry_at)
-                    || self
-                        .latest_extension(&purchase)
-                        .is_none_or(|current| current.key != *key)
-                {
-                    return Err(REFUSED.into());
-                }
-                extension.key.clone_from(next_key);
-                extension.sequence = self.provisiond_extensions.len();
-                extension.read = extension.before.take().ok_or(REFUSED)?;
-                extension.answer = None;
-            }
             ExtensionRecord::Sent { before, .. } => {
                 let purchase =
                     self.extension_purchase(&extension.origin, &extension.approval.machine)?;
@@ -528,8 +498,15 @@ impl<S: Storage> Store<S> {
         if let Some(wait) = self.extension_command_wait(&purchase) {
             return Ok(wait);
         }
-        if !self.extension_can_start(&purchase) {
+        if !self.extension_can_start(&purchase)
+            || approval.modes != self.standing_modes(&approval.machine)
+        {
             return Err(REFUSED.into());
+        }
+        if let Some(prior) = self.latest_extension(&purchase)
+            && prior.retry_at().is_some_and(|at| observed_now(now_ms) < at)
+        {
+            return Ok(prior.view(None));
         }
         let observed = self.read_extension_machine(api, &purchase, now_ms).await?;
         let read = observed
@@ -613,13 +590,13 @@ impl<S: Storage> Store<S> {
     ) -> Result<Value, String> {
         self.procurement_ready()?;
         let purchase = self.extension_purchase(origin, machine)?;
-        let Some(mut extension) = self.latest_extension(&purchase).cloned() else {
+        let Some(extension) = self.latest_extension(&purchase).cloned() else {
             return self
                 .extension_command_wait(&purchase)
                 .ok_or_else(|| REFUSED.into());
         };
-        let retry_at = extension.retry_at();
-        if extension.before.is_some() && retry_at.is_none() {
+        // The recorded send spends the approval, whether the request went out or not.
+        if extension.before.is_some() {
             return self
                 .provisiond_extension_status(api, origin, machine, now_ms)
                 .await;
@@ -627,22 +604,10 @@ impl<S: Storage> Store<S> {
         if let Some(wait) = self.extension_command_wait(&purchase) {
             return Ok(wait);
         }
-        let at = observed_now(now_ms);
-        if retry_at.is_some_and(|retry_at| at < retry_at) {
-            return Ok(extension.view(None));
-        }
-        if !self.extension_can_start(&purchase) {
+        if !self.extension_can_start(&purchase)
+            || extension.approval.modes != self.standing_modes(machine)
+        {
             return Err(REFUSED.into());
-        }
-        if retry_at.is_some() {
-            let next_key = provisioning::new_order_id()?;
-            self.commit_extension(ExtensionRecord::Retry {
-                key: extension.key,
-                next_key: next_key.clone(),
-                at_ms: at,
-            })
-            .await?;
-            extension = self.provisiond_extensions[&next_key].clone();
         }
         let observed = self.read_extension_machine(api, &purchase, now_ms).await?;
         let before = observed.as_ref().unwrap_or(&extension.read);
@@ -727,7 +692,7 @@ impl<S: Storage> Store<S> {
             .latest_deposit(account)
             .is_some_and(|key| self.accepted(key).is_some());
         let funding = ExtensionFunding {
-            approval_key: extension.approval_key.clone(),
+            approval_key: extension.key.clone(),
             deadline_ms: before.grace_deadline(),
         };
         let progress = self

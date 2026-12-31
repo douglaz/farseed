@@ -13,7 +13,6 @@ pub(crate) struct DeleteApproval {
     pub acknowledge_destruction: bool,
     #[serde(default)]
     pub abandon_unfinished: bool,
-    pub session: Option<String>,
     #[serde(default)]
     pub modes: Vec<crate::modes::Mode>,
 }
@@ -91,7 +90,6 @@ impl<S: Storage> Store<S> {
         if !approval.acknowledge_destruction
             || approval.machine != p.plan.approval.machine
             || p.vendor_machine.as_deref() != Some(approval.vendor_id.as_str())
-            || approval.session.is_some() == approval.abandon_unfinished
             || deletion.bundle_commit.len() != 40
             || !deletion
                 .bundle_commit
@@ -249,24 +247,15 @@ impl<S: Storage> Store<S> {
             })
     }
 
+    /// The operator approves this deletion outside any session. A session that has not ended still
+    /// holds the machine, a paused one too, and is ended first.
     fn authorize_delete(&self, approval: &DeleteApproval) -> Result<(), String> {
-        match approval.session.as_deref() {
-            Some(session) if !approval.abandon_unfinished => {
-                self.check_session_authority(session, self.session_pair(session))?;
-                if self
-                    .stored_session(session)
-                    .is_none_or(|bound| !bound.bound_set.contains(&approval.machine))
-                {
-                    return Err(REFUSED.into());
-                }
-            }
-            None if approval.abandon_unfinished
-                && self.poc_target(&approval.machine).is_none()
-                && !self
-                    .sessions
-                    .iter()
-                    .any(|s| !s.ended.get() && s.bound_set.contains(&approval.machine)) => {}
-            _ => return Err(REFUSED.into()),
+        let held = self
+            .sessions
+            .iter()
+            .any(|s| !s.ended.get() && s.bound_set.contains(&approval.machine));
+        if held || approval.abandon_unfinished && self.poc_target(&approval.machine).is_some() {
+            return Err(REFUSED.into());
         }
         Ok(())
     }
@@ -570,6 +559,11 @@ impl<S: Storage> Store<S> {
             _ => machine["phase"].as_str().unwrap_or("unknown"),
         };
         let reads = [&machine, &balance];
+        let modes: Vec<_> = self
+            .standing_modes(entry)
+            .into_iter()
+            .map(|mode| json!({"mode":mode,"label":mode.label()}))
+            .collect();
         let suspended = reads.iter().any(|read| read["refused"] == "suspended");
         let halted = reads.iter().find_map(|read| read["refused"].get("halted"));
         let extension = self
@@ -579,7 +573,7 @@ impl<S: Storage> Store<S> {
             json!({"phase":phase,"machine":machine,"machine_read_at_ms":machine_read_at,
             "balance":balance,"balance_read_at_ms":observed_now(now_ms),"deletion":deletion,
             "account_suspended":suspended.then_some(true),"provider_halted":halted,
-            "extension":extension}),
+            "extension":extension,"offer":purchase.plan.approval.offer,"standing_modes":modes}),
         )
     }
 }
@@ -601,7 +595,6 @@ pub(super) fn delete_request(
     } else {
         Requester::Operator
     };
-    let session = approval.session.clone().unwrap_or_default();
     let target = Target::AllocationIndex(p.plan.identity.index);
     let facts = Facts {
         arguments: [
@@ -619,7 +612,7 @@ pub(super) fn delete_request(
         read_route: None,
         operation: Operation::Destroy,
         requester,
-        session: session.clone(),
+        session: String::new(),
         facts: facts.clone(),
         approved: Some(OperationApproval {
             receipt_binding: None,
@@ -627,7 +620,7 @@ pub(super) fn delete_request(
             resource: Resource::Entry(approval.machine.clone()),
             target,
             operation: Operation::Destroy,
-            session,
+            session: String::new(),
             requester,
             facts,
         }),
