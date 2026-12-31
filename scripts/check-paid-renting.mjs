@@ -1369,3 +1369,25 @@ function passFixture(code, renderedReport) {
   assert.throws(() => checkSlotGuard(brokenSlots), 'rule-removal: dropping slot guard must fail');
 }
 console.log('Paid renting controls passed');
+
+// The page's text is checked against the secrets that the page knows of by their stamp. A step that saves
+// a secret moves the stamp: the page gets one report with the new one, or it would stay hidden.
+const aggregate = worker.slice(worker.indexOf('  if (data.page_aggregate) {'), worker.indexOf('  if (data.delivery_details) {'));
+const stamps = async (asks, {now = 2, during = '', state = 'unlocked'} = {}) => {
+  const events = [];
+  const context = vm.createContext({events, now, retirementRequested: false, pageVisible: true, generation: 1n, staleHoldings: undefined, lastReport: {state},
+    exactMembers: () => true, publication_generation: () => vm.runInContext('generation', context),
+    check_page_aggregate: async (text, holdings) => { vm.runInContext(during, context); return Number(holdings) === context.now ? text === 'clean' : undefined; },
+    postMessage: data => events.push(data.page_aggregate.clean), open: async () => 'store', reportStore: async report => events.push(report)});
+  const ask = vm.runInContext(`(async data => {${aggregate}})`, context);
+  for (const [holdings, text = 'clean'] of asks) await ask({page_aggregate: {request: 'r'.repeat(36), text, holdings}});
+  return events;
+};
+assert.deepEqual(await stamps([[1], [2]]), [undefined, 'store', true], 'an old stamp brings one report, and the current one shows the page');
+assert.deepEqual(await stamps([[1], [1], [1]]), [undefined, 'store', undefined, undefined], 'the same old stamp brings no second report');
+assert.deepEqual(await stamps([[1], [2, 'held']]), [undefined, 'store', false], 'the new stamp does not release a held value');
+assert.deepEqual(await stamps([[2, 'held']]), [false], 'a found value brings no report');
+for (const during of ['pageVisible = false;', 'generation = 2n;']) assert.deepEqual(await stamps([[1]], {during}), [undefined], during);
+assert.deepEqual(await stamps([[1]], {during: 'retirementRequested = true;'}), [], 'a retired worker says nothing');
+assert.deepEqual(await stamps([[1]], {state: 'locked'}), [undefined], 'a locked vault is not reported');
+console.log('page text: one report for each old stamp of the saved secrets');

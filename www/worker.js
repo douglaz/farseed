@@ -167,6 +167,8 @@ if (retirementRequested) {
 let paymentTimer = null;
 let pageVisible = true;
 let lastReport = null;
+// The last old stamp of the saved secrets that the page asked with and that brought it a report.
+let staleHoldings;
 // The newest session list from either a store report or a task publication (End publishes only through the latter),
 // so a fresh key submitted after End is compared with the sessions the page shows, not with a stale store report.
 let latestSessions = null;
@@ -635,9 +637,18 @@ onmessage = async ({ data: envelope }) => {
     if (!exactMembers(request, ['request', 'text', 'holdings']) || typeof request.text !== 'string' ||
         !Number.isSafeInteger(request.holdings) || request.holdings < 1 ||
         typeof request.request !== 'string' || request.request.length !== 36) return;
+    const generation = publication_generation();
     let clean = false;
     try { clean = await check_page_aggregate(request.text, BigInt(request.holdings)); } catch { clean = false; }
-    if (!retirementRequested) postMessage({page_aggregate: {request: request.request, clean}});
+    if (retirementRequested) return;
+    postMessage({page_aggregate: {request: request.request, clean}});
+    // No answer: a step saved a secret since the page's last report. One report names the new stamp;
+    // without it the page would stay hidden.
+    const stale = `${generation} ${request.holdings}`;
+    if (clean === undefined && stale !== staleHoldings && pageVisible && lastReport?.state === 'unlocked' && generation === publication_generation()) {
+      staleHoldings = stale;
+      await reportStore(await open(), generation);
+    }
     return;
   }
   if (data.delivery_details) {
