@@ -1,0 +1,39 @@
+// The journey of rental-journey.mjs at a real provider, with a real server and real money. By hand, and only
+// when its owner has agreed: RUNDIR=/absolute/run node scripts/check-provisiond-real.mjs <settings.json>
+// The settings, in a private file: {"api": the provider's API on loopback, "account": its provider account,
+// "offer": the size and place to order, by the offer's id, "invitation_file", "invoice_file",
+// "max_first_sats": the most for the first payment, "max_sats": the most for all payments together}
+// It pays nothing itself. It writes each invoice to `invoice_file`, prints the amount, and waits for the
+// payment. It stops before an invoice above one of the two limits. Whatever ends it, it deletes the server
+// through the page, and its last line, “LAST: …”, says whether there is still one. Without that line, ask the
+// provider.
+import {readFile, rm, writeFile} from 'node:fs/promises';
+import {expect} from './provisiond-lab.mjs';
+import {journey} from './rental-journey.mjs';
+
+const {api, account, offer, invitation_file, invoice_file, max_first_sats, max_sats} = JSON.parse(await readFile(process.argv[2], 'utf8'));
+expect(/^http:\/\/127\.0\.0\.1:\d+$/.test(api) && account && /^[\w-]+$/.test(offer) && invitation_file && invoice_file && [max_first_sats, max_sats].every(most => Number.isSafeInteger(most) && most > 0), 'the settings are not complete');
+let sum = 0;
+// BOLT11: the amount stands in the prefix, in parts of a bitcoin. One without an amount is refused.
+function satsOf(invoice) {
+  const [, amount, unit] = /^ln(?:bcrt|bc)(\d+)([mun])1/.exec(invoice.slice(0, invoice.lastIndexOf('1') + 1)) ?? [];
+  const sats = Number(amount) * {m: 1e5, u: 100, n: 0.1}[unit];
+  expect(sats > 0, 'an invoice without a readable amount');
+  return Math.ceil(sats);
+}
+await journey({
+  api, account, offer, real: true, patience: {payment: 900, company: 900, setup: 2700},
+  invitation: async () => (await readFile(invitation_file, 'utf8')).trim(),
+  async pay(invoice) {
+    const sats = satsOf(invoice);
+    expect(sum || sats <= max_first_sats, `stopped before the first invoice for ${sats} sats, of at most ${max_first_sats}`);
+    expect(sum + sats <= max_sats, `stopped before an invoice for ${sats} sats: the sum would be ${sum + sats} of at most ${max_sats}`);
+    sum += sats;
+    await writeFile(invoice_file, invoice, {mode: 0o600});
+    console.log(`PAY ${sats} sats now: the invoice is in the private file. All invoices so far: ${sum} sats.`);
+  },
+  stop: () => rm(invoice_file, {force: true}),
+  words: `
+Not proved:
+- a relay pass: the relay here is the person's own`,
+});

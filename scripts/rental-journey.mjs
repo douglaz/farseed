@@ -1,0 +1,304 @@
+// The whole way of a person who rents a server from the second provider, through the served page on a
+// phone-size browser: invitation, payment, order, first contact, setup, more time, the server list, a
+// restore on a second phone, more time there, and the deletion from the first one.
+// check-provisiond-journey.mjs walks it in the lab, check-provisiond-real.mjs at a real provider.
+import {spawn} from 'node:child_process';
+import {createInterface} from 'node:readline';
+import {readFile, writeFile} from 'node:fs/promises';
+import {join, resolve} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {expect, run, startApp, startFront, stopLab, waitFor} from './provisiond-lab.mjs';
+import {openPhone} from './lab-phone.mjs';
+
+const machine = 'my-server', passphrase = 'a long passphrase for the lab', phones = [], proved = [];
+const link = 'document.querySelector(\'a[href^="lightning:"]\')?.href';
+// `world`: who pays, where the server comes from, and how long each part may take.
+// `ordered`: the invoice of the order was handed over, so there may be a server that costs money.
+// `halt`: ends the way from outside, when the script is stopped by hand or a browser ends.
+let world, front, relay, relayUrl, halt, ordered = false, step = 'start';
+const halted = new Promise((_, fail) => { halt = fail; });
+halted.catch(() => {});
+// Codes, invoices, keys and addresses never reach the output.
+const hide = text => String(text).replace(/pvd_\w+|ln(?:bcrt|bc|tb)\w{20,}|(?!127\.0\.0\.1)\b(?:\d{1,3}\.){3}\d{1,3}\b|[0-9a-f]{32,}/g, 'CODE');
+// One step of the way: its name is what a failure reports, and what the end lists as proved.
+async function walk(text, act) {
+  step = text;
+  const at = Date.now(), got = await act();
+  proved.push(text);
+  console.log(`PASS ${text} [${Math.round((Date.now() - at) / 1000)}s]`);
+  return got;
+}
+
+// A relay of the person's own: its operator lets one key through to one address.
+async function startRelay(client, target, address) {
+  if (relay && relay.exitCode === null) await new Promise(done => { relay.once('exit', done); relay.kill(); });
+  const at = relayUrl ? new URL(relayUrl).host : '127.0.0.1:0', config = join(run, 'relay.toml');
+  await writeFile(config, `url = "wss://${at}/"\nlisten = "${at}"\ntls_cert = "${front.certFile}"\ntls_key = "${front.keyFile}"\n`
+    + `[[client]]\npubkey = "${client}"\ndestinations = ["${target}"]\n[[direct]]\ntarget = "${target}"\naddress = "${address}"\n`);
+  relay = spawn(resolve(process.env.CARGO_TARGET_DIR ?? 'target', 'debug/farseed-relay'), ['serve', '--config', config], {stdio: ['ignore', 'pipe', 'pipe']});
+  await new Promise((done, fail) => {
+    relay.once('error', fail);
+    relay.once('exit', code => fail(Error(`the relay ended (${code})`)));
+    for (const stream of [relay.stdout, relay.stderr]) createInterface({input: stream}).on('line', line => {
+      const heard = /listening on (127\.0\.0\.1:\d+) for/.exec(line);
+      if (heard) { relayUrl = `wss://${heard[1]}/`; done(); }
+    });
+  });
+}
+
+const need = async (phone, what, seconds = 40) => {
+  if (await phone.wait(what, seconds)) return;
+  // At a real provider the screen may show what is private: its headings and what it says about the last step are enough.
+  const shown = await (world.real ? phone.evaluate("[document.body.dataset.screen, ...[...document.querySelectorAll('h1, h2, [role=status], [role=alert]')].filter(node => node.checkVisibility()).map(node => node.textContent)].join(' | ')") : phone.text());
+  throw Error(`${what} did not come. The screen: ${shown.slice(0, 700)}`);
+};
+const press = async (phone, what, seconds) => { await need(phone, what, seconds); await phone.tap(what); };
+const fill = async (phone, field, text) => { await need(phone, field); await phone.fill(field, text); };
+const read = (phone, selector) => phone.evaluate(`document.querySelector(${JSON.stringify(selector)}).textContent`);
+// Pays what the screen asks for, as a wallet that opens the link does, and waits until the provider has it.
+async function pay(phone, asked = () => {}) {
+  await need(phone, 'Open in wallet');
+  const invoice = (await phone.evaluate(link)).slice('lightning:'.length);
+  await world.pay(invoice);
+  asked();
+  await waitFor(async () => await phone.evaluate(link) !== 'lightning:' + invoice, 'the payment did not arrive', world.patience.payment);
+}
+
+async function newVault(phone, origin) {
+  await phone.open(origin + '/');
+  await press(phone, '#welcome-start');
+  await fill(phone, '#tau-passphrase', passphrase);
+  await phone.fill('#tau-confirm', passphrase);
+  await phone.tap('#tau-create');
+  await need(phone, '#tau-seed-backup-answer');
+  const words = await phone.evaluate("[...document.querySelectorAll('#tau-seed-backup-words li')].map(word => word.textContent).join(' ')");
+  await phone.tap('#tau-seed-backup-answer');
+  await fill(phone, '#tau-seed-backup-input', words);
+  await phone.tap('#tau-seed-backup-check');
+  await need(phone, '#m2-new');
+  return words;
+}
+
+// A provider can be busy for a moment. The page then says that the code still works, and it is pressed again.
+async function useCode(phone, invitation) {
+  await phone.tap('#m2-new');
+  await press(phone, 'Provider settings & purchase history');
+  await fill(phone, '#m16-fold-code', invitation);
+  let turns = 0;
+  do await phone.tap('Use code');
+  while (!await phone.wait('Go to the payment of', 20) && await phone.wait(/your code still works/, 1) && ++turns < 3);
+  await need(phone, 'Go to the payment of', 1);
+}
+// From the invitation to the saved recovery code and the first payment.
+async function openBalance(phone, invitation) {
+  await useCode(phone, invitation);
+  await phone.tap('Go to the payment of');
+  await need(phone, '#m16-recovery');
+  const recovery = await read(phone, '#m16-recovery');
+  await phone.tap('I saved it. Go to payment');
+  await pay(phone);
+  return recovery;
+}
+
+async function order(phone) {
+  // A provider shows what it sells only after the first payment.
+  const card = `[data-rental-card^='["${world.offer}",']`;
+  if (!await phone.wait(card, 40)) throw Error(`${world.offer} is not for sale now. Nothing was ordered; the first payment stays in the balance.`);
+  await phone.tap(card);
+  await phone.tap('Continue');
+  await need(phone, '#tau-pass-mode');
+  await phone.fill('#tau-pass-mode', 'manual');
+  await fill(phone, '#tau-provider-relay', relayUrl);
+  await phone.fill('#m16-machine', machine);
+  for (const box of ['#m16-approve-charge', '#m16-approve-access']) await phone.tap(box);
+  await phone.tap('#m16-order-button');
+  await pay(phone, () => { ordered = true; });
+  await need(phone, /Your server is on its way/);
+}
+
+const until = async phone => Date.parse(/Paid until about\n([^\n]+)/.exec(await phone.text())?.[1]);
+// Thirty days more, from the server's page and back to it.
+async function addTime(phone) {
+  await need(phone, 'Add time');
+  const before = await until(phone);
+  await phone.tap('Add time');
+  await press(phone, 'Approve and pay');
+  await pay(phone);
+  await need(phone, /The provider confirmed the added time/, 60);
+  // The date moves with the read that follows the confirmation.
+  await waitFor(async () => { const days = (await until(phone) - before) / 86400000; return days > 28 && days < 32; }, 'the paid time did not move by 30 days');
+}
+async function reopen(phone, recovery) {
+  await fill(phone, '#m16-reopen-code', recovery);
+  await phone.tap('Open balance');
+  await need(phone, 'Add time');
+}
+async function deleteServer(phone) {
+  await press(phone, 'Give up this server');
+  await press(phone, 'Delete server');
+  if (await phone.wait('[id^=m16-open]', 3)) {
+    await phone.tap('[id^=m16-open]');
+    await phone.tap('Go on without');
+  }
+  await confirmDelete(phone);
+}
+async function confirmDelete(phone) {
+  await press(phone, '#m16-delete');
+  await phone.tap('Delete server');
+  await need(phone, /This server is gone/, world.patience.company);
+}
+
+async function newPhone(name) {
+  // Every name but this machine's is unknown to the browser.
+  const phone = await openPhone(join(run, name), ['--no-sandbox', '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', `--ignore-certificate-errors-spki-list=${front.certificatePin}`]);
+  phone.ended = new Promise((_, fail) => phone.chrome.once('exit', () => fail(Error('the browser ended'))));
+  phone.ended.catch(halt);
+  phones.push(phone);
+  // The dates on the screen are read here, so they must not depend on this machine's language.
+  await phone.call('Emulation.setLocaleOverride', {locale: 'en-US'});
+  return phone;
+}
+async function quit(phone) {
+  void phone.close();
+  await Promise.race([phone.ended.catch(() => {}), delay(10_000)]);
+  phone.chrome.kill('SIGKILL');
+}
+
+// The end of every way with an order: the vault is opened in a fresh browser, and the page asks the provider
+// for the server. If it is still there, it is deleted from whatever state it is in. Returns what the last line
+// says, once there is no server.
+async function goneOrDeleted(phone, origin, recovery) {
+  const gone = /This server is gone/;
+  await phone.open(origin + '/');
+  await fill(phone, '#tau-passphrase', passphrase);
+  await phone.tap('#tau-unlock');
+  // With an open session the page opens on its work. That ends first.
+  if (await phone.wait('End session', 10)) await phone.tap('End session');
+  for (let turns = 0; turns < 5 && !await phone.wait('#m16-server', 5); turns++) {
+    const screen = await phone.screen();
+    if (screen === 'rent-pay') {
+      // The order goes out after its payment, and only from this page. A payment may just be arriving.
+      const unpaid = () => phone.wait(/Open in wallet|This invoice has expired/, 10);
+      if (await unpaid() && await delay(15_000, true) && await unpaid()) return 'the order was not paid, so there is no server. Do not pay its invoice now.';
+      // The first contact goes on by itself here. A server that never proved itself is offered for deletion when its time is over.
+      await waitFor(async () => await phone.screen() !== screen || await phone.wait('Delete this server', 1), 'the page offers no deletion', world.patience.company);
+      if (await phone.screen() !== screen) continue;
+      await phone.tap('Delete this server');
+      await confirmDelete(phone);
+      return undefined;
+    }
+    await phone.tap(screen === 'home' ? `[data-machine-name="${machine}"]` : '#m4-back');
+  }
+  if (await phone.wait(gone, 10)) return 'the provider shows no server any more.';
+  if (await phone.wait('#m16-reopen-code', 3)) await reopen(phone, recovery);
+  await deleteServer(phone);
+  return undefined;
+}
+// The last line of the output: does the provider still show a server?
+async function lastWord(origin, recovery) {
+  if (!ordered) return console.log('\nLAST: no server was ordered.');
+  for (let turn = 0; turn < 4; turn++) {
+    let phone;
+    try {
+      await quit(phones[0]);
+      phone = await newPhone('first');
+      const word = await Promise.race([goneOrDeleted(phone, origin, recovery), phone.ended]);
+      if (word) return console.log('\nLAST: ' + word);
+    } catch (error) {
+      console.error(`The page did not delete the server: ${hide(error.message)}`);
+    } finally {
+      if (phone) phones[0] = phones.pop();
+    }
+  }
+  process.exitCode = 1;
+  console.error('\nLAST: A SERVER MAY STILL RUN AND COST MONEY. The provider must look, and delete it.');
+}
+
+export async function journey(given) {
+  world = given;
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => halt(Error('stopped by hand')));
+  // An error that nobody waits for ends the way too, and never the cleanup after it.
+  process.on('uncaughtException', error => { console.error(hide(error.stack ?? error)); halt(error); });
+  let recovery, origin;
+  const steps = async () => {
+    front = await startFront(undefined, world.api);
+    origin = await startApp({'/': await readFile('dist/served/index.html', 'utf8'), '/poc-defaults.json': JSON.stringify({
+      provider_origin: 'https://127.0.0.1:1', relay_url: 'wss://127.0.0.1:1/', chat_endpoint: 'https://127.0.0.1:1/v1/chat/completions', model: 'none', topup_sat: 1000,
+      provisiond_origin: front.origin, provisiond_name: 'Lab Cloud', provisiond_terms: front.origin + '/terms', provisiond_contact: 'help@lab.example', provisiond_account: world.account})},
+    {cert: await readFile(front.certFile), key: await readFile(front.keyFile)});
+    await world.start?.();
+    await startRelay('79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798', '198.51.100.1:22', '127.0.0.1:9');
+    const first = await newPhone('first');
+    const words = await walk('a new vault, with its 12 words checked', () => newVault(first, origin));
+    recovery = await walk('the invitation, the recovery code and the first payment', async () => openBalance(first, await world.invitation()));
+    await walk('the order and its payment', () => order(first));
+    const server = await world.server?.(walk);
+    await walk('the relay entry of “Secure connection”, with this server’s address', async () => {
+      await need(first, '#m13-copy-relay-entry', world.patience.company);
+      const entry = await read(first, '#m13-relay-entry'), target = /"([^"]+:22)"/.exec(entry)[1];
+      expect(!server || server.target === target, 'the entry names another address');
+      await startRelay(/pubkey = "([0-9a-f]{64})"/.exec(entry)[1], target, server?.address ?? target);
+    });
+    await walk('the first contact, and the server saved', () => need(first, '[data-guided-consent]', world.patience.company));
+    await walk('a restore point on the server', async () => {
+      await first.tap('[data-guided-consent]');
+      await first.tap('#guided-save');
+      if (await first.wait('#m11-approve-yes', 3)) await first.tap('#m11-approve-yes');
+      await need(first, '[data-m2-start]', 60);
+    });
+    await walk('the standard setup up to “Delivered”', async () => {
+      await first.tap('[data-m2-start]');
+      await press(first, '[data-requirements-decision=approve]');
+      await need(first, /is ready!/, world.patience.setup);
+      await press(first, '#m4-open-server');
+      await need(first, /Latest check · Delivered/);
+    });
+    await walk('more time on the first phone', () => addTime(first));
+    const list = await walk('the server list, exported', async () => {
+      await first.tap('← Servers');
+      await press(first, '#m10-export-open');
+      await press(first, '#m10-export-button');
+      return waitFor(() => first.evaluate("document.querySelector('#m10-export-code').value"), 'no server list');
+    });
+    const second = await newPhone('second');
+    await walk('a restore on a second phone, which reaches the server', async () => {
+      await second.open(origin + '/');
+      await press(second, '#welcome-restore');
+      await fill(second, '#m10-restore-words', words);
+      await second.fill('#m10-restore-list', list);
+      for (const field of ['#tau-passphrase', '#tau-confirm']) await second.fill(field, passphrase);
+      await second.tap('#m10-restore-submit');
+      await need(second, /my-server\nHealthy/, 60);
+    });
+    await walk('the balance opened on the second phone', async () => {
+      await fill(second, '#m16-old-code', recovery);
+      await second.tap('Open balance');
+      await press(second, 'I have it. Go on');
+      await press(second, machine);
+    });
+    await walk('more time on the second phone', () => addTime(second));
+    await walk('the first phone is shut out, and opens the balance again with the recovery code', async () => {
+      await press(first, machine);
+      await need(first, /This browser can no longer open your balance/);
+      await reopen(first, recovery);
+    });
+    await walk('the deletion on the first phone', async () => {
+      await press(first, 'End session');
+      await deleteServer(first);
+      await world.deleted?.();
+    });
+    console.log(`\nProved, each step through the page:\n${proved.map(text => `- ${text}`).join('\n')}\n${world.words}`);
+  };
+  try {
+    await Promise.race([steps(), halted]);
+  } catch (error) {
+    process.exitCode = 1;
+    console.error(`FAIL at “${step}”:`, hide(error.stack ?? error));
+  } finally {
+    await lastWord(origin, recovery);
+    for (const phone of phones) await quit(phone);
+    relay?.kill();
+    await world.stop?.();
+    await stopLab();
+  }
+}

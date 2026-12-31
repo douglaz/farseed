@@ -134,8 +134,8 @@ async function listen(server) {
   return server.address().port;
 }
 
-// `routed`: what a check counts, holds back or drops on its way to the provider.
-export async function startFront(routed = {counts:new Map(), responses:new Map()}) {
+// `routed`: what a check counts, holds back or drops on its way to the provider. `api`: where the provider listens.
+export async function startFront(routed = {counts:new Map(), responses:new Map()}, api = customer) {
   const keyFile = join(run, 'loopback.key');
   const certFile = join(run, 'loopback.crt');
   execFileSync('openssl', ['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
@@ -145,8 +145,8 @@ export async function startFront(routed = {counts:new Map(), responses:new Map()
   const spki = new X509Certificate(cert).publicKey.export({type:'spki',format:'der'});
   const certificatePin = createHash('sha256').update(spki).digest('base64');
   const gateway = createTlsServer({cert,key:await readFile(keyFile)}, async (incoming, outgoing) => {
-    const target = new URL(incoming.url, customer);
-    if (target.origin !== customer || !target.pathname.startsWith('/v1/')) {
+    const target = new URL(incoming.url, api);
+    if (target.origin !== api || !target.pathname.startsWith('/v1/')) {
       if (target.pathname === '/redirect-check') routed.redirected += 1;
       outgoing.writeHead(404).end();
       return;
