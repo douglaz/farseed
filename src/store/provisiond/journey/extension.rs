@@ -569,7 +569,9 @@ impl<S: Storage> Store<S> {
                 .extension_command_wait(&purchase)
                 .ok_or_else(|| REFUSED.into());
         };
-        let read = if purchase.gone.is_none() && !extension.lost() {
+        let read = if let Some((machine, at)) = &purchase.gone {
+            Some(ExtensionRead::from_machine(machine, *at))
+        } else if !extension.lost() {
             self.read_extension_machine(api, &purchase, now_ms)
                 .await
                 .ok()

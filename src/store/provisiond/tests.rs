@@ -2483,3 +2483,34 @@ fn provisiond_paid_relay_learns_the_address_before_the_first_contact() {
         assert_eq!(store.paid_handover_target("machine-a").unwrap().relay, new);
     }
 }
+
+#[test]
+fn provisiond_extension_of_a_deleted_server_is_over_unless_it_is_unanswered() {
+    let mut gone = runway_view("2027-01-01T00:00:00Z");
+    gone["state"] = json!("deleted");
+    // Approved only, answered with success, and sent without an answer.
+    let answers = [
+        None,
+        Some(Some((200, runway_view("2027-01-02T00:00:00Z")))),
+        Some(None),
+    ];
+    for (answer, phase) in answers.into_iter().zip(["lost", "lost", "extension_open"]) {
+        let (mut store, mut api, _) = review_pending_handover();
+        approve_extension(&mut store, &mut api);
+        if let Some(answer) = answer {
+            send_extension(&mut store, &mut api, answer);
+        }
+        api.reply(200, gone.clone());
+        balance(&mut api, 0);
+        block_on(store.provisiond_machine_status(&mut api, ORIGIN, "machine-a", 1_002)).unwrap();
+        let requests = api.requests.len();
+        let mut loaded = reopen(&store);
+        for store in [&mut store, &mut loaded] {
+            let view =
+                block_on(store.provisiond_extension_status(&mut api, ORIGIN, "machine-a", 1_003))
+                    .unwrap();
+            assert_eq!(view["phase"], phase);
+        }
+        assert_eq!(api.requests.len(), requests);
+    }
+}
