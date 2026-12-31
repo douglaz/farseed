@@ -267,7 +267,7 @@ pub fn provider_key_is_set() -> bool {
 #[wasm_bindgen]
 pub fn provider_visibility(visible: bool) {
     if !visible {
-        provisiond::clear();
+        provisiond::pause();
     }
     if VISIBLE.replace(visible) != visible {
         VISIBILITY.set(VISIBILITY.get().wrapping_add(1));

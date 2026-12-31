@@ -34,6 +34,12 @@ fn clear_for_account_change() {
 
 pub(super) fn clear() {
     ENROLLMENT.with_borrow_mut(|saved| *saved = None);
+    pause();
+}
+
+/// Stops the open requests. A new account that is not saved yet stays in memory: a person leaves
+/// the page for a moment to put its recovery code somewhere safe.
+pub(super) fn pause() {
     LATE_REPLIES.with_borrow_mut(|replies| {
         for pending in replies
             .drain(..)
