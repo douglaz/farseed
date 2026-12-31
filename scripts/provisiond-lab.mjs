@@ -1,7 +1,7 @@
 // The provider's disposable regtest lab on loopback, an HTTPS front for it, and the served page.
 // Shared by check-provisiond-lab.mjs and check-provisiond-journey.mjs.
 import {execFileSync, spawn} from 'node:child_process';
-import {X509Certificate, createHash} from 'node:crypto';
+import {X509Certificate, createHash, randomBytes} from 'node:crypto';
 import {createServer, request} from 'node:http';
 import {createServer as createTlsServer} from 'node:https';
 import {createReadStream} from 'node:fs';
@@ -9,6 +9,7 @@ import {mkdir, mkdtemp, open, readFile, stat, writeFile} from 'node:fs/promises'
 import {basename, dirname, extname, isAbsolute, join, resolve, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
+import {reencode} from './lab-invoice.mjs';
 
 const pin = 'ab5c57dc687b8942cd058e2691aa15007fd99254';
 export const host = '127.0.0.1';
@@ -121,7 +122,16 @@ sys.exit(lab.main())
   ]);
 }
 
-export const payRegtest = invoice => {
+// The page shows a test invoice in other words than a real one. `asReal` gives an answer the form it has at a
+// real provider or relay. The lab still pays the original.
+const originals = new Map(), secret = randomBytes(32);
+export const asReal = text => text.replace('"code":"test_only"', '"code":"lab"').replace(/lnbcrt[0-9a-z]+/g, invoice => {
+  const shown = reencode(invoice, secret);
+  originals.set(shown, invoice);
+  return shown;
+});
+export const payRegtest = shown => {
+  const invoice = originals.get(shown) ?? shown;
   expect(invoice?.startsWith('lnbcrt'), 'regtest invoice unavailable');
   execFileSync('python3',[join(checkout,'tools/regtest/network.py'),'--dir',join(data,'network'),
     'pay-invoice',invoice], {cwd:checkout, env:labEnv, stdio:'ignore', timeout:60_000});
@@ -137,7 +147,8 @@ export async function listen(server) {
 }
 
 // `routed`: what a check counts, holds back or drops on its way to the provider. `api`: where the provider listens.
-export async function startFront(routed = {counts:new Map(), responses:new Map()}, api = customer) {
+// `change`: what becomes of the text of its answers.
+export async function startFront(routed = {counts:new Map(), responses:new Map()}, api = customer, change) {
   const keyFile = join(run, 'loopback.key');
   const certFile = join(run, 'loopback.crt');
   execFileSync('openssl', ['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
@@ -148,7 +159,7 @@ export async function startFront(routed = {counts:new Map(), responses:new Map()
   const certificatePin = createHash('sha256').update(spki).digest('base64');
   const gateway = createTlsServer({cert,key:await readFile(keyFile)}, async (incoming, outgoing) => {
     const target = new URL(incoming.url, api);
-    if (target.origin !== api || !target.pathname.startsWith('/v1/')) {
+    if (target.origin !== new URL(api).origin || !target.pathname.startsWith('/v1/')) {
       if (target.pathname === '/redirect-check') routed.redirected += 1;
       outgoing.writeHead(404).end();
       return;
@@ -206,6 +217,14 @@ export async function startFront(routed = {counts:new Map(), responses:new Map()
         const forward = () => {
           if (outgoing.destroyed) {
             reply.resume();
+            return;
+          }
+          if (change) {
+            let text = '';
+            reply.setEncoding('utf8').on('data', chunk => { text += chunk; }).on('end', () => {
+              text = change(text);
+              outgoing.writeHead(reply.statusCode, {...reply.headers, 'content-length':Buffer.byteLength(text)}).end(text);
+            });
             return;
           }
           outgoing.writeHead(reply.statusCode, reply.headers);

@@ -11,12 +11,15 @@ import {expect, run, startApp, startFront, stopLab, waitFor} from './provisiond-
 import {openPhone} from './lab-phone.mjs';
 
 const machine = 'my-server', passphrase = 'a long passphrase for the lab', phones = [], proved = [];
-const link = 'document.querySelector(\'a[href^="lightning:"]\')?.href';
+// The link to the wallet, whatever its words are: they name the amount, but not for every invoice.
+const wallet = '[href^="lightning:"]', link = `[...document.querySelectorAll('${wallet}')].find(node => node.checkVisibility())?.href`;
 // `world`: who pays, where the server comes from, and how long each part may take.
 // `ordered`: the order was pressed, so there may be a server that costs money.
 // `halt`: ends the way from outside, when the script is stopped by hand or a browser ends.
-let world, front, relay, relayUrl, halt, ordered = false, step = 'start';
-const halted = new Promise((_, fail) => { halt = fail; });
+// `stopped`: the way has ended from outside. Its steps may still run beside the cleanup, and approve and pay nothing more.
+let world, front, relay, relayUrl, halt, stopped = false, ordered = false, step = 'start';
+const halted = new Promise((_, fail) => { halt = error => { stopped = true; fail(error); }; });
+const goesOn = () => expect(!stopped, 'the way has ended: nothing more is approved or paid');
 halted.catch(() => {});
 // Codes, invoices, keys and addresses never reach the output.
 const hide = text => String(text).replace(/pvd_\w+|ln(?:bcrt|bc|tb)\w{20,}|(?!127\.0\.0\.1)\b(?:\d{1,3}\.){3}\d{1,3}\b|[0-9a-f]{32,}/g, 'CODE');
@@ -57,10 +60,13 @@ const fill = async (phone, field, text) => { await need(phone, field); await pho
 const read = (phone, selector) => phone.evaluate(`document.querySelector(${JSON.stringify(selector)}).textContent`);
 // Pays what the screen asks for, as a wallet that opens the link does, and waits until the provider has it.
 async function pay(phone) {
-  await need(phone, 'Open in wallet');
+  await need(phone, wallet);
   const invoice = (await phone.evaluate(link)).slice('lightning:'.length);
+  goesOn();
   await world.pay(invoice);
   await waitFor(async () => await phone.evaluate(link) !== 'lightning:' + invoice, 'the payment did not arrive', world.patience.payment);
+  // An invoice that expires leaves the screen too.
+  expect(!await phone.wait(/This invoice has expired/, 1), 'the invoice expired, and no payment arrived');
 }
 
 // The most that the screen asks to approve, before it is pressed.
@@ -71,7 +77,7 @@ async function limitOn(phone) {
 }
 // After an approval: an invoice, or none because the balance covers it. `done`: what the screen says then.
 async function payIfAsked(phone, done, seconds) {
-  await waitFor(async () => await phone.wait(done, 1) || await phone.wait('Open in wallet', 1), 'neither an invoice nor the next step came', 60);
+  await waitFor(async () => await phone.wait(done, 1) || await phone.wait(wallet, 1), 'neither an invoice nor the next step came', 60);
   if (await phone.wait(done, 1)) console.log('Nothing to pay: the balance covers it.');
   else await pay(phone);
   await need(phone, done, seconds);
@@ -127,13 +133,16 @@ async function choose(phone) {
   if (!world.sellPasses) return;
   await press(phone, '#tau-pass-buy');
   await need(phone, '#tau-pass-wallet');
-  await world.pay((await phone.evaluate(link)).slice('lightning:'.length));
+  const invoice = (await phone.evaluate(link)).slice('lightning:'.length);
+  goesOn();
+  await world.pay(invoice);
   await need(phone, /Your relay pass is paid and active until/, world.patience.payment);
 }
 async function order(phone) {
   await phone.fill('#m16-machine', machine);
   for (const box of ['#m16-approve-charge', '#m16-approve-access']) await phone.tap(box);
   await limitOn(phone);
+  goesOn();
   ordered = true;
   await phone.tap('#m16-order-button');
   await payIfAsked(phone, /Your server is on its way/);
@@ -148,6 +157,7 @@ async function addTime(phone) {
   // The button says “Approve”, or “Approve and pay”.
   await need(phone, 'Approve');
   await limitOn(phone);
+  goesOn();
   await phone.tap('Approve');
   await payIfAsked(phone, /The provider confirmed the added time/, 60);
   // The date moves with the read that follows the confirmation.
@@ -189,6 +199,14 @@ async function quit(phone) {
   phone.chrome.kill('SIGKILL');
 }
 
+// Whether the page of an order says something, and still says it a little later: a payment may just be arriving.
+async function staysOn(phone, says) {
+  const now = async () => await phone.screen() === 'rent-pay' && await says();
+  return await now() && await delay(15_000, true) && await now();
+}
+// The provider took no order, and the page knows it. A lost order, or one that may have a server, has other words.
+const refused = phone => staysOn(phone, () => phone.wait(/Nothing (was bought|is ordered yet)\./, 5));
+const noOrder = 'the provider took no order, so there is no server.';
 // The end of every way with an order: the vault is opened in a fresh browser, and the page asks the provider
 // for the server. If it is still there, it is deleted from whatever state it is in. Returns what the last line
 // says, once there is no server.
@@ -203,8 +221,8 @@ async function goneOrDeleted(phone, origin, recovery) {
     const screen = await phone.screen();
     if (screen === 'rent-pay') {
       // The order goes out after its payment, and only from this page. A payment may just be arriving.
-      const unpaid = () => phone.wait(/Open in wallet|This invoice has expired/, 10);
-      if (await unpaid() && await delay(15_000, true) && await unpaid()) return 'the order was not paid, so there is no server. Do not pay its invoice now.';
+      if (await staysOn(phone, async () => await phone.wait(wallet, 5) || phone.wait(/This invoice has expired/, 5))) return 'the order was not paid, so there is no server. Do not pay its invoice now.';
+      if (await refused(phone)) return noOrder;
       // The first contact goes on by itself here. A server that never proved itself is offered for deletion when its time is over.
       await waitFor(async () => await phone.screen() !== screen || await phone.wait('Delete this server', 1), 'the page offers no deletion', world.patience.company);
       if (await phone.screen() !== screen) continue;
@@ -222,6 +240,8 @@ async function goneOrDeleted(phone, origin, recovery) {
 // The last line of the output: does the provider still show a server?
 async function lastWord(origin, recovery) {
   if (!ordered) return console.log('\nLAST: no server was ordered.');
+  // Some refusals stand only on the screen where the order was made, and not in a new browser.
+  if (await Promise.race([refused(phones[0]), phones[0].ended]).catch(() => false)) return console.log('\nLAST: ' + noOrder);
   for (let turn = 0; turn < 4; turn++) {
     let phone;
     try {
@@ -246,7 +266,7 @@ export async function journey(given) {
   process.on('uncaughtException', error => { console.error(hide(error.stack ?? error)); halt(error); });
   let recovery, origin;
   const steps = async () => {
-    front = await startFront(undefined, world.api);
+    front = await startFront(undefined, world.api, world.asReal);
     origin = await startApp({'/': await readFile('dist/served/index.html', 'utf8'), '/poc-defaults.json': JSON.stringify({
       provider_origin: 'https://127.0.0.1:1', relay_url: 'wss://127.0.0.1:1/', chat_endpoint: 'https://127.0.0.1:1/v1/chat/completions', model: 'none', topup_sat: 1000,
       provisiond_origin: front.origin, provisiond_name: 'Lab Cloud', provisiond_terms: front.origin + '/terms', provisiond_contact: 'help@lab.example', provisiond_account: world.account})},

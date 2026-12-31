@@ -5,12 +5,10 @@
 // Without the last argument the relay is the person's own. With it, the person buys a pass from the relay
 // program that sells them.
 import {execFileSync, spawn} from 'node:child_process';
-import {randomBytes} from 'node:crypto';
 import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {createServer, request} from 'node:https';
 import {join, resolve} from 'node:path';
-import {customer, data, expect, firstPort, host, labEnv, listen, localApi, operator, passRelaySource, payRegtest, run, standIn, startLab, waitFor} from './provisiond-lab.mjs';
-import {reencode} from './lab-invoice.mjs';
+import {asReal, customer, data, expect, firstPort, host, labEnv, listen, localApi, operator, passRelaySource, payRegtest, run, standIn, startLab, waitFor} from './provisiond-lab.mjs';
 import {journey} from './rental-journey.mjs';
 
 let container, passRelay;
@@ -40,7 +38,7 @@ async function boot(userData) {
 
 // The relay program with two changes: it lets the lab's address through, which is one for examples, and it
 // reaches it where the file `reach` says. It sells with the lab's Lightning node.
-const relayPin = '2d7b9c31189558a46f55752cf53a6573e9a80820', reach = join(run, 'reach'), regtest = new Map();
+const relayPin = '2d7b9c31189558a46f55752cf53a6573e9a80820', reach = join(run, 'reach');
 async function sellPasses(front) {
   const at = name => join(run, 'pass-relay', name), listens = `${host}:${firstPort + 40}`;
   for (const folder of ['', 'source', 'state', 'copies']) await mkdir(at(folder));
@@ -57,13 +55,12 @@ async function sellPasses(front) {
   }
   const env = {...labEnv, CARGO_TARGET_DIR: join(process.env.RUNDIR, 'pass-relay-target'), SSL_CERT_FILE: front.certFile, LAB_REACH: reach};
   execFileSync('cargo', ['build', '--locked', '-p', 'paid-tcp-relay'], {cwd: at('source'), env, stdio: 'inherit'});
-  // The page takes no regtest invoice, so it is shown one of the real network's form.
-  const secret = randomBytes(32), way = incoming => ({host, port: firstPort + 40, method: incoming.method, path: incoming.url, headers: incoming.headers, rejectUnauthorized: false});
+  const way = incoming => ({host, port: firstPort + 40, method: incoming.method, path: incoming.url, headers: incoming.headers, rejectUnauthorized: false});
   const shop = createServer({cert: await readFile(front.certFile), key: await readFile(front.keyFile)}, (incoming, outgoing) => {
     incoming.pipe(request(way(incoming), async reply => {
       let text = '';
       for await (const part of reply.setEncoding('utf8')) text += part;
-      text = text.replace(/lnbcrt[0-9a-z]+/, invoice => { const shown = reencode(invoice, secret); regtest.set(shown, invoice); return shown; });
+      text = asReal(text);
       outgoing.writeHead(reply.statusCode, {...reply.headers, 'content-length': Buffer.byteLength(text)}).end(text);
     }).on('error', () => outgoing.destroy()));
   }).on('upgrade', (incoming, socket) => {
@@ -105,7 +102,7 @@ macaroon_file = "${at('macaroon')}"
 
 await journey({
   api: customer, account: 'hetzner', offer: 'small', patience: {payment: 60, company: 60, setup: 420},
-  start: startLab, pay: invoice => payRegtest(regtest.get(invoice) ?? invoice), sellPasses: passRelaySource && sellPasses,
+  start: startLab, pay: payRegtest, asReal, sellPasses: passRelaySource && sellPasses,
   invitation: async () => (await localApi(operator, '/v1/invitations', {}, (await readFile(join(data, 'service/operator-token'), 'utf8')).trim())).value.invitation_code,
   async server(walk) {
     const ordered = await waitFor(async () => (await companyServers()).at(-1), 'the order did not reach the hosting company');

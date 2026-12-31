@@ -11,11 +11,13 @@
 // provider.
 import {existsSync} from 'node:fs';
 import {readFile, rm, writeFile} from 'node:fs/promises';
+import {resolve} from 'node:path';
 import {expect, run} from './provisiond-lab.mjs';
 import {journey} from './rental-journey.mjs';
 
 const {api, account, offer, invitation_file, invoice_file, recovery_file, max_first_sats, max_step_sats, max_sats} = JSON.parse(await readFile(process.argv[2], 'utf8'));
 expect(/^http:\/\/127\.0\.0\.1:\d+$/.test(api) && account && /^[\w-]+$/.test(offer) && invitation_file && invoice_file && recovery_file && [max_first_sats, max_step_sats, max_sats].every(most => Number.isSafeInteger(most) && most > 0), 'the settings are not complete');
+expect(new Set([invitation_file, invoice_file, recovery_file].map(file => resolve(file))).size === 3, 'the invitation, the invoice and the recovery code need a file each');
 expect(!existsSync(recovery_file), 'the recovery file is there already: it may be the only way to an older balance');
 console.log(`${run} holds the vault. Keep it until the provider has confirmed that there is no server.`);
 let sum = 0;
