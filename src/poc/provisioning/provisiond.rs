@@ -432,7 +432,13 @@ pub(crate) fn offers_view(value: &Value, provider: &str) -> Option<Value> {
         // Only a dedicated server carries the mark: an approval saved without it stays comparable.
         // An approval passes here a second time, as the view made before: that one has no kind.
         if offer["kind"] == "bare_metal" || offer["kind"].is_null() && offer["dedicated"] == true {
+            // Without this time, or with too long a one, its server could not be used in the end.
+            let ready = number(&offer["min_ready_seconds"]).filter(|seconds| {
+                crate::store::host_certificate::longest_ready().is_some_and(|most| *seconds <= most)
+            });
+            let Some(ready) = ready else { continue };
             view["dedicated"] = json!(true);
+            view["min_ready_seconds"] = json!(ready);
         }
         if let Some(size) = offer["size"].as_object() {
             view["size"] = json!({
@@ -513,6 +519,12 @@ pub(crate) fn operation_view(
         return None;
     }
     let machine = optional(&value["machine_id"], id)?;
+    // The provider still removes what it ordered, but it charges nothing and never names a machine for it.
+    let late = kind == "create_machine"
+        && value.get("machine_id") == Some(&Value::Null)
+        && state != "succeeded"
+        && value["error"]["details"]["reason"] == "not_ready_in_time";
+    let state = if late { "failed" } else { state };
     if kind == "create_machine"
         && state == "succeeded"
         && (machine.is_none() || machine != id(&value["result"]["machine_id"]))
@@ -522,6 +534,8 @@ pub(crate) fn operation_view(
     let error = &value["error"];
     let failure = if state != "failed" {
         None
+    } else if late {
+        Some("not_ready_in_time")
     } else if error["kind"] == "invalid_request" && error["details"]["sold_out"] == true {
         Some("sold_out")
     } else if error["kind"] == "conflict" && error["details"]["reason"] == "tenant_suspended" {
@@ -587,12 +601,15 @@ pub(crate) fn machine_view(value: &Value, expected: &str, allow_unknown: bool) -
         json!({"limit_bytes":number(&traffic["limit_bytes"]),"used_bytes":number(&traffic["used_bytes"]),
             "observed_at":time(&traffic["observed_at"])})
     });
-    Some(
-        json!({"id":expected,"name":string(&value["name"],253),"state":state,"public_ips":ips,
+    let mut view = json!({"id":expected,"name":string(&value["name"],253),"state":state,"public_ips":ips,
         "provider_account":provider,"region":region,"committed_sats":committed,
         "runway_until":time(&value["runway_until"]),"grace":grace,"end_reason":reason,"traffic":traffic,
-        "state_observed_at":time(&value["state_observed_at"])}),
-    )
+        "state_observed_at":time(&value["state_observed_at"])});
+    // A deletion that takes effect later: until then the server is billed.
+    if state == "cancellation_scheduled" {
+        view["ends_at"] = json!(time(&value["effective_cancellation_date"]));
+    }
+    Some(view)
 }
 
 #[cfg(test)]

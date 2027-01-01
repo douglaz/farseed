@@ -536,7 +536,8 @@ impl Read {
         Some(match self {
             Self::Balance => "/v1/balance".into(),
             Self::Offers { provider } if provisiond::label(provider) => {
-                format!("/v1/providers/{provider}/offers")
+                // An older provider ignores the parameter, and lists no dedicated server.
+                format!("/v1/providers/{provider}/offers?include_kinds=bare_metal")
             }
             Self::Deposit { id } if valid_id(id) => format!("/v1/deposits/{id}"),
             Self::Operation { id } if valid_id(id) => format!("/v1/operations/{id}"),

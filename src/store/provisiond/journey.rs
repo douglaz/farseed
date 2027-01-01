@@ -1648,6 +1648,12 @@ impl<S: Storage> Store<S> {
                     .await;
             }
         }
+        // Before a payment is asked for: this order can no longer give a server that Farseed can use.
+        let dedicated = a.offer["dedicated"] == true;
+        let ready = provisiond::number(&a.offer["min_ready_seconds"]).filter(|_| dedicated);
+        if !self.certificate_time_left(&a.machine, ready)? {
+            return Ok(json!({"phase":"out_of_time"}));
+        }
         if !self.provisiond_attempts.contains_key(key) {
             if let Some(hold) = self.relay_hold(plan, relay) {
                 return Ok(hold);
@@ -1688,18 +1694,25 @@ impl<S: Storage> Store<S> {
         }
         let key_material = self.poc_identity_public_keys(&a.machine, &plan.identity)?;
         let public_key = key_material["authorized_keys"].as_str().ok_or(REFUSED)?;
-        let boot = intro
-            .boot_data(self, &a.machine, a.offer["dedicated"] == true)
-            .await?;
+        let boot = intro.boot_data(self, &a.machine, dedicated).await?;
         if boot.len() > 32 * 1024 || boot.contains('\0') {
             return Err(REFUSED.into());
         }
         // Keep the public body as the canonical order recipe. Serialize the protected first-boot
         // bytes separately so no unzeroized Value ever holds them.
-        let public_body = json!({"provider_account":a.offer["provider_account"],"offer":a.offer["id"],
+        let mut public_body = json!({"provider_account":a.offer["provider_account"],"offer":a.offer["id"],
             "region":a.region,"hostname":order_hostname(plan),"image":a.offer["image"],"labels":{},"provider_options":{},
             "ssh_public_keys":[public_key],"runway_seconds":a.runway_seconds,
-            "max_commitment_sats":a.max_commitment_sats,"acknowledge_purchase":a.acknowledge_purchase}).to_string();
+            "max_commitment_sats":a.max_commitment_sats,"acknowledge_purchase":a.acknowledge_purchase});
+        if dedicated {
+            let ready_by = self.certificate_ready_by(&a.machine)?.ok_or(REFUSED)?;
+            let [year, month, day, hour, minute, second] =
+                crate::poc::restore_points::civil(ready_by);
+            public_body["ready_by"] = json!(format!(
+                "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z"
+            ));
+        }
+        let public_body = public_body.to_string();
         let boot_json = Zeroizing::new(serde_json::to_string(&boot.as_str()).map_err(|_| REFUSED)?);
         let body = Zeroizing::new(format!(
             r#"{},"user_data":{}}}"#,

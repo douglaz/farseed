@@ -69,9 +69,9 @@ run automatically. Use an inference provider you trust with the access granted t
 See [the security claim and how to report a vulnerability](SECURITY.md).
 
 Prepaid credit stays in the current browser's vault and cannot be refunded, withdrawn or moved.
-A dropped HTTP/1.1 connection can repeat an inference turn or a rental provider request. Renting
-has no in-app renewal or cancellation controls. macOS hosts the relay or connector. iOS Safari
-and Firefox still need validation. See [the complete release limits](docs/release-notes-1.1.md#known-limits).
+A dropped HTTP/1.1 connection can repeat an inference turn or a rental provider request. A server
+rented from LNVPS cannot be extended or deleted in the app; one paid from a prepaid balance can.
+macOS hosts the relay or connector. iOS Safari and Firefox still need validation. See [the complete release limits](docs/release-notes-1.1.md#known-limits).
 
 ## Documentation
 

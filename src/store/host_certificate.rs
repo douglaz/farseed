@@ -8,6 +8,10 @@ use ssh_key::{Certificate, HashAlg, PublicKey, public};
 const PLACEHOLDER_INTRODUCTION_SECONDS: &str = env!("FARSEED_CERTIFICATE_PLACEHOLDER_SECONDS");
 const PLACEHOLDER_DEDICATED_SECONDS: &str =
     env!("FARSEED_CERTIFICATE_PLACEHOLDER_DEDICATED_SECONDS");
+const PLACEHOLDER_TIME_LEFT_SECONDS: &str =
+    env!("FARSEED_CERTIFICATE_PLACEHOLDER_TIME_LEFT_SECONDS");
+const PLACEHOLDER_DEDICATED_CONTACT_SECONDS: &str =
+    env!("FARSEED_CERTIFICATE_PLACEHOLDER_DEDICATED_CONTACT_SECONDS");
 const AUTHORITY_FILE: &str = "/run/farseed-host-authority";
 const FIRST_BOOT: &str = include_str!("host-certificate-boot.sh");
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -111,6 +115,20 @@ pub(crate) struct Contact {
 pub(crate) enum ContactStatus {
     Open,
     Pinned { fingerprint: String, removed: bool },
+}
+
+fn seconds(setting: &str) -> Result<u64, String> {
+    setting
+        .parse()
+        .map_err(|_| "Invalid placeholder certificate time.".into())
+}
+
+/// The longest time an offer may name for its server to get ready. Sending the order takes time too.
+pub(crate) fn longest_ready() -> Option<u64> {
+    seconds(PLACEHOLDER_DEDICATED_SECONDS)
+        .ok()?
+        .checked_sub(seconds(PLACEHOLDER_DEDICATED_CONTACT_SECONDS).ok()?)?
+        .checked_sub(seconds(PLACEHOLDER_TIME_LEFT_SECONDS).ok()?)
 }
 
 // Read inside the writer's critical section, including for callbacks delayed by another handshake.
@@ -242,6 +260,34 @@ impl<S: Storage> Store<S> {
         }
     }
 
+    /// The deadline of an order never moves. A server ordered too close to it could not prove itself.
+    /// `ready`: how long a dedicated server takes, from its offer.
+    pub(super) fn certificate_time_left(
+        &self,
+        machine: &str,
+        ready: Option<u64>,
+    ) -> Result<bool, String> {
+        let end = match ready {
+            Some(_) => self.certificate_ready_by(machine)?,
+            None => self.certificate_deadline(machine),
+        };
+        let needed = match ready {
+            Some(seconds) => seconds,
+            None => seconds(PLACEHOLDER_TIME_LEFT_SECONDS)?,
+        };
+        let now = now()?;
+        Ok(end.is_none_or(|end| end.saturating_sub(now) >= needed))
+    }
+
+    /// The last moment at which a dedicated server may be ready: after it, its first connection
+    /// would come too late, and the provider ends the order without a server.
+    pub(super) fn certificate_ready_by(&self, machine: &str) -> Result<Option<u64>, String> {
+        let contact = seconds(PLACEHOLDER_DEDICATED_CONTACT_SECONDS)?;
+        Ok(self
+            .certificate_deadline(machine)
+            .map(|deadline| deadline.saturating_sub(contact)))
+    }
+
     fn new_introduction_seed(&self, binding: &Binding) -> Option<&Seed> {
         let identity = &binding.identity;
         let allocation = self.allocation.as_ref()?;
@@ -286,11 +332,8 @@ impl<S: Storage> Store<S> {
         } else {
             PLACEHOLDER_INTRODUCTION_SECONDS
         };
-        let window = window
-            .parse()
-            .map_err(|_| "Invalid placeholder certificate introduction window.")?;
         let deadline = now()?
-            .checked_add(window)
+            .checked_add(seconds(window)?)
             .filter(|seconds| *seconds <= crate::clock::MAX_UTC)
             .ok_or(CLOCK)?;
         let data = user_data(machine, deadline, seed, &binding.identity)?;
@@ -768,7 +811,7 @@ fn no_introduction() -> pins::Refused {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(all(target_arch = "wasm32", feature = "tracer"))]
 mod browser_fixture;

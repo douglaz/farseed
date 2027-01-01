@@ -19,6 +19,23 @@ fn client_key(store: &Store<MemoryStorage>) -> ssh_key::PrivateKey {
     ssh_key::PrivateKey::new(KeypairData::Ed25519(Ed25519Keypair::from_seed(&key.0)), "").unwrap()
 }
 
+/// An introduction that was opened some time ago.
+pub(in crate::store) fn open_until(store: &mut Store<MemoryStorage>, machine: &str, deadline: u64) {
+    let binding = store.certificate_binding(machine).unwrap();
+    let authority = store
+        .seed()
+        .unwrap()
+        .attest_authority_key(binding.identity.derivation_version, binding.identity.index)
+        .unwrap();
+    block_on(store.write_host_certificate(Record::Open {
+        binding,
+        route: Route::AttestCertificate,
+        deadline,
+        authority: hex::encode(authority.public_key()),
+    }))
+    .unwrap();
+}
+
 fn expire(store: &mut Store<MemoryStorage>) -> Zeroizing<String> {
     let binding = store.certificate_binding(MACHINE).unwrap();
     let seed = store.seed().unwrap();

@@ -135,7 +135,10 @@ fn provisiond_enrollment_keeps_only_confirmed_spending_custody() {
         block_on(store.provisiond_pending_offers(&mut api, &pending, "lab".into(), 900)).unwrap();
     assert_eq!(offers["offers"][0]["size"], sized["size"]);
     assert!(block_on(store.provisiond_activate(&mut api, ORIGIN, 0, false, 901)).is_err());
-    assert_eq!(api.requests.last().unwrap().0, "/v1/providers/lab/offers");
+    assert_eq!(
+        api.requests.last().unwrap().0,
+        "/v1/providers/lab/offers?include_kinds=bare_metal"
+    );
     assert!(
         pending
             .show_recovery()
@@ -1647,12 +1650,36 @@ fn provisiond_offer_marks_only_a_dedicated_server() {
         let mut offer = offer();
         offer["kind"] = kind;
         offer["dedicated"] = dedicated;
+        offer["min_ready_seconds"] = json!(3600);
         let view = provisiond::offers_view(&json!({"offers":[offer]}), "lab").unwrap();
         view["offers"][0].get("dedicated").cloned()
     };
     assert_eq!(marked(json!("bare_metal"), Value::Null), Some(json!(true)));
     assert_eq!(marked(json!("virtual"), json!(true)), None);
     assert_eq!(marked(Value::Null, Value::Null), None);
+    // One that names no time, or a longer one than the first connection allows, is not shown.
+    for (ready, shown) in [(json!(5700), 1), (json!(5701), 0), (Value::Null, 0)] {
+        let mut offer = offer();
+        offer["kind"] = json!("bare_metal");
+        offer["min_ready_seconds"] = ready;
+        let view = provisiond::offers_view(&json!({"offers":[offer]}), "lab").unwrap();
+        assert_eq!(view["offers"].as_array().unwrap().len(), shown);
+    }
+}
+
+#[test]
+fn provisiond_order_not_ready_in_time_bought_nothing() {
+    let mut late = operation(TENANT, "running");
+    late["error"] = json!({"kind":"provider","details":{"reason":"not_ready_in_time"}});
+    let read = |value: &Value| provisiond::operation_view(value, Some(OP), true).unwrap();
+    let view = read(&late);
+    assert_eq!(
+        (&view["status"], &view["failure"]),
+        (&json!("failed"), &json!("not_ready_in_time"))
+    );
+    // A named server may be billed, whatever the reason says.
+    late["machine_id"] = json!(MACHINE);
+    assert_eq!(read(&late)["status"], "running");
 }
 
 /// From the provider's own answer to the sent order: the mark survives the approval and a reload.
@@ -1661,6 +1688,7 @@ fn provisiond_dedicated_order_carries_the_longer_deadline() {
     for (kind, seconds) in [("virtual", 900), ("bare_metal", 7200)] {
         let mut raw = offer();
         raw["kind"] = json!(kind);
+        raw["min_ready_seconds"] = json!((kind == "bare_metal").then_some(3600));
         let list = json!({"offers":[raw]});
         let mut store = ready();
         account(&mut store);
@@ -1694,10 +1722,88 @@ fn provisiond_dedicated_order_carries_the_longer_deadline() {
         let deadline: u64 = boot["runcmd"][0][5].as_str().unwrap().parse().unwrap();
         let after = crate::store::host_certificate::now().unwrap();
         assert!((before + seconds..=after + seconds).contains(&deadline));
+        // Only a dedicated server must be ready by a time, 15 minutes before the deadline.
+        assert_eq!(
+            body.get("ready_by").map(|time| {
+                crate::poc::provisioning::timestamp(time.as_str().unwrap()).unwrap()
+            }),
+            (kind == "bare_metal").then(|| deadline - 900)
+        );
         assert_eq!(
             reopen(&store).provisiond_status(ORIGIN)["contact_until_ms"],
             deadline * 1000
         );
+    }
+}
+
+/// An order keeps its first deadline. Sent too late, it would buy a server nobody can use.
+#[test]
+fn provisiond_order_is_not_sent_without_time_for_its_server() {
+    for (kind, needed, refused) in [
+        ("virtual", 600, true),
+        ("virtual", 600, false),
+        ("bare_metal", 4500, false),
+    ] {
+        for (left, sent) in [(needed + 60, true), (needed - 1, false)] {
+            let mut raw = offer();
+            raw["kind"] = json!(kind);
+            raw["min_ready_seconds"] = json!((kind == "bare_metal").then_some(3600));
+            let list = json!({"offers":[raw]});
+            let mut store = ready();
+            account(&mut store);
+            let mut api = Script::default();
+            api.reply(200, list.clone());
+            balance(&mut api, 0);
+            let plan = Approval {
+                offer: provisiond::offers_view(&list, "lab").unwrap()["offers"][0].clone(),
+                ..approval("machine-a", 800)
+            };
+            block_on(store.provisiond_approve(&mut api, ORIGIN, plan.clone())).unwrap();
+            let advance = |store: &mut Store<MemoryStorage>, api: &mut Script| {
+                block_on(store.provisiond_advance(
+                    api,
+                    &mut IntroductionStub,
+                    ORIGIN,
+                    true,
+                    false,
+                    1000,
+                ))
+                .unwrap()
+            };
+            if refused {
+                balance(&mut api, 800);
+                api.reply(200, list.clone());
+                api.reply(400, json!({"error":{"kind":"invalid_request","message":"sold out","retryable":true,"details":{"sold_out":true}}}));
+                let view = advance(&mut store, &mut api);
+                assert_eq!(view["refused"]["reason"], "sold_out");
+            }
+            let now = crate::store::host_certificate::now().unwrap();
+            crate::store::host_certificate::tests::open_until(&mut store, "machine-a", now + left);
+
+            let mut store = reopen(&store);
+            let count = api.requests.len();
+            if sent {
+                if !refused {
+                    balance(&mut api, 800);
+                }
+                api.reply(200, list);
+                api.operation_status = Some("queued");
+                let view = advance(&mut store, &mut api);
+                assert!(view["accepted"].is_object(), "{kind}: {view}");
+                continue;
+            }
+            assert_eq!(advance(&mut store, &mut api)["phase"], "out_of_time");
+            assert_eq!(api.requests.len(), count, "nothing is asked or sent");
+            // A fresh approval is a new order, with its own time.
+            api.reply(200, list);
+            balance(&mut api, 800);
+            let plan = Approval {
+                machine: "machine-b".into(),
+                ..plan
+            };
+            let view = block_on(store.provisiond_approve(&mut api, ORIGIN, plan)).unwrap();
+            assert_eq!(view["phase"], "approved");
+        }
     }
 }
 

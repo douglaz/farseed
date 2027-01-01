@@ -435,7 +435,8 @@ fn valid_created(text: &str) -> bool {
         && valid_time(text, [0, 5, 8, 11, 14, 17])
 }
 
-pub fn point_name(unix_seconds: u64, random: [u8; 4]) -> String {
+/// Year, month, day, hour, minute and second in UTC.
+pub(crate) fn civil(unix_seconds: u64) -> [u64; 6] {
     // The last second of year 9999 keeps the name at its fixed width.
     let seconds = unix_seconds.min(253_402_300_799);
     let (days, rest) = (seconds / 86_400, seconds % 86_400);
@@ -453,11 +454,13 @@ pub fn point_name(unix_seconds: u64, random: [u8; 4]) -> String {
         shifted_month - 9
     };
     let year = year_of_era + era * 400 + u64::from(month <= 2);
+    [year, month, day, rest / 3_600, rest % 3_600 / 60, rest % 60]
+}
+
+pub fn point_name(unix_seconds: u64, random: [u8; 4]) -> String {
+    let [year, month, day, hour, minute, second] = civil(unix_seconds);
     format!(
-        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}Z-{}",
-        rest / 3_600,
-        rest % 3_600 / 60,
-        rest % 60,
+        "{year:04}{month:02}{day:02}T{hour:02}{minute:02}{second:02}Z-{}",
         hex::encode(random)
     )
 }

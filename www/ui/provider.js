@@ -264,7 +264,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       return;
     }
     const sort = kind(got);
-    if (['sold_out', 'not_on_sale', 'terms', 'failed', 'failed_named', 'rejected'].includes(sort)) {
+    if (['sold_out', 'not_on_sale', 'terms', 'failed', 'failed_named', 'rejected', 'out_of_time', 'late'].includes(sort)) {
       balance = await ask('read', {request: {read: 'balance'}});
       if (sort === 'terms') await load();
     }
@@ -346,7 +346,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       return deposit.lightning.invoice ? 'paying' : 'invoice_missing';
     }
     if (got.phase === 'failed' && got.operation?.machine_id) return 'failed_named';
-    if (got.phase === 'failed') return got.operation?.failure === 'sold_out' ? 'sold_out' : got.operation?.failure === 'tenant_suspended' ? 'blocked' : 'failed';
+    if (got.phase === 'failed') return got.operation?.failure === 'sold_out' ? 'sold_out' : got.operation?.failure === 'tenant_suspended' ? 'blocked' : got.operation?.failure === 'not_ready_in_time' ? 'late' : 'failed';
     if (got.phase === 'first_contact') {
       return ['host-introduction-expired', 'host-certificate-refused'].includes(got.status?.refused) ? 'identity' : 'contact';
     }
@@ -744,6 +744,9 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       }
       case 'rejected': return {title: 'The provider refused this request', text: [`Nothing was bought. ${kept()} The same request will be refused again. If other servers do not work either, write to the provider: ${settings.contact}.`],
         main: other, copy: true};
+      case 'out_of_time': return {title: 'This order ran out of time', text: [`A server ordered now would not be ready in time for the first connection. Nothing was bought. ${kept()}`],
+        main: ['Check the order again', reapprove], more: [other]};
+      case 'late': return {title: 'The server was not ready in time', text: [`The provider ended this order. Nothing was bought. ${kept()}`], main: ['Choose a server', choose]};
       case 'failed': return {title: 'The provider could not create the server', text: [`Nothing was bought. ${kept()}`], main: ['Choose a server', choose]};
       case 'paused': return {title: 'The provider is not selling right now', text: ['Your balance stays as it is. Farseed looks again when you open this page.'],
         main: ['Look again', again(status.phase === 'refused' ? reapprove : undefined)]};
@@ -932,6 +935,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         ['Price', `At most ${sats(card.total)} sats for 30 days of server${relay.cost()}`],
       ]) { el(list, 'dt', term); el(list, 'dd', value); }
       if (offer.dedicated) el(box, 'p', 'This is one real machine. It usually takes 20 to 45 minutes until it is ready, sometimes longer.');
+      if (offer.dedicated) el(box, 'p', 'After you pay, come back and unlock your vault within 2 hours. Later than that, Farseed cannot connect to this server and you would have to delete it.');
       if (minimum) el(box, 'p', `You pay ${sats(minimum)} sats, the smallest first payment. The rest stays in your balance.`);
       else if (first) el(box, 'p', `The smallest payment that opens your balance is ${sats(first)} sats. This order needs at least that.`);
       else if (known >= card.total) el(box, 'p', `Your balance has ${sats(known)} sats, so there is nothing to pay now.`);
@@ -1077,7 +1081,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       el(parent, 'p', contact ? 'Keep this page open until the connection is made.'
         : !tooLate() ? ['You can close this page.', ...limit].join(' ')
         // Whether an order without an answer made a server is not known yet.
-        : status.phase === 'operation' ? limit[0] : 'You can close this page.');
+        : status.phase === 'operation' ? `The time for the first connection ended at ${clock(status.contact_until_ms)}. The provider is still preparing this server, but Farseed cannot connect to it any more. When it arrives, you can delete it here.`
+        : 'You can close this page.');
     });
     return title;
   }

@@ -485,6 +485,7 @@ export const rentalScenarios = {
     await press('Continue');
     says('a dedicated server, all yours');
     says('20 to 45 minutes');
+    says('unlock your vault within 2 hours');
     await shot('K1');
     tap('#m4-back');
     await serve();
@@ -514,7 +515,8 @@ export const rentalScenarios = {
     check(seen().includes(time), 'an order without an answer has the same limit');
     await comes({phase: 'operation', operation: {id: 'o1', status: 'running'}}, {phase: 'operation', contact_until_ms: Date.now() - 1000});
     says('The time for the first connection ended');
-    check(!seen().includes('You can close this page'), 'too late is not called fine');
+    says('When it arrives, you can delete it here');
+    check(!/You can close this page|order again/.test(seen()), 'nothing is offered that the page cannot do yet');
     await comes({phase: 'relay_refused', pass: {status: 'active', remaining: 0}, endpoint}, {phase: 'first_contact', approval: null, contact_until_ms: at, machines: [{machine: 'server-1', vendor_id: 'v1'}]});
     says('only the connection waits');
     check(seen().includes(time), 'the limit holds after the order too');
@@ -573,6 +575,12 @@ export const rentalScenarios = {
     };
     await again('C1', {refused: {reason: 'sold_out', observed_at_ms: at}}, ['This size has just sold out', 'Nothing was bought.'], {phase: 'refused'}, {balance: {available_sats: 11000}});
     says('Your 11,000 sats are in your balance.');
+    await again('C1b', {phase: 'out_of_time'}, ['This order ran out of time', 'Nothing was bought.'], {phase: 'refused', contact_until_ms: at + 60000}, {balance: {available_sats: 11000}});
+    check(visible([...document.querySelectorAll('#m16-order button')].find(node => node.textContent === 'Check the order again')), 'a fresh approval is offered');
+    await again('C1c', () => {
+      world.status = {...world.status, phase: 'failed'};
+      return {phase: 'failed', operation: {id: 'o1', failure: 'not_ready_in_time'}};
+    }, ['The server was not ready in time', 'Nothing was bought.'], {phase: 'operation'});
     check(window.putOff.length === 0, 'a refusal is not repeated by itself');
     await again('C2', {phase: 'not_on_sale'}, ['This size is not for sale right now'], {phase: 'not_on_sale'});
     await again('C2b', {phase: 'not_on_sale'}, ['This server is not for sale any more', 'Nothing was bought.'], {phase: 'not_on_sale', approval: {machine: 'server-1', region: 'fsn1', max_commitment_sats: 11000, offer: {...world.offers[0], dedicated: true}}});
@@ -1842,7 +1850,7 @@ export const rentalScenarios = {
     }
   },
   // Deleting: one approval, a lost answer, a request that never arrived, and a server that never proved itself.
-  async rentalDelete({q, open, tap, expect, check, asks, says, press, later, world, running, owned, openServer, serve, report, send, endpoint, visible, shot}) {
+  async rentalDelete({q, open, tap, expect, check, seen, asks, says, press, later, world, running, owned, openServer, serve, report, send, endpoint, visible, shot}) {
     await open(owned({sessions: [{identity: 's1', session_state: 'live', bound_set: ['server-1'], goal: null}]}));
     document.querySelector('[data-machine-name="server-1"]').click();
     await openServer(running({standing_modes: [{mode: 'no_artifact_pin', label: 'An installation with no artifact pin'}]}));
@@ -1865,6 +1873,10 @@ export const rentalScenarios = {
     check(JSON.stringify(asks('delete')[0].approval) === JSON.stringify({machine: 'server-1', vendor_id: 'v1', acknowledge_destruction: true, abandon_unfinished: false, modes: ['no_artifact_pin']}), `the approval: ${JSON.stringify(asks('delete')[0].approval)}`);
     says('The server is being deleted');
     await shot('D5-sent');
+    check(!seen().includes('The provider ends this server on'), 'no later end is named');
+    world.machine = running({phase: 'deletion_accepted', deletion: {phase: 'deletion_accepted'}}, {state: 'cancellation_scheduled', ends_at: new Date(Date.now() + 5 * 86400000).toISOString()});
+    await later();
+    says('Until then it is still paid from your balance');
     world.machine = running({phase: 'gone'}, {state: 'deleted', end_reason: 'customer'});
     await later();
     says('You deleted it.');

@@ -198,6 +198,14 @@ fn main() {
             "placeholder_dedicated_introduction_seconds",
             "FARSEED_CERTIFICATE_PLACEHOLDER_DEDICATED_SECONDS",
         ),
+        (
+            "placeholder_time_left_seconds",
+            "FARSEED_CERTIFICATE_PLACEHOLDER_TIME_LEFT_SECONDS",
+        ),
+        (
+            "placeholder_dedicated_contact_seconds",
+            "FARSEED_CERTIFICATE_PLACEHOLDER_DEDICATED_CONTACT_SECONDS",
+        ),
     ] {
         let seconds = timing["attest_certificate"][setting]
             .as_integer()
