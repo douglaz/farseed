@@ -1383,6 +1383,10 @@ fn provisiond_lost_delete_stops_contact_only_after_exact_deletion_evidence() {
         crate::credential::SshClientKey([8; 32]),
     );
     assert!(store.check_bound_contact(&live, "machine-a").is_ok());
+    // What was ordered stays known, so that the same server can take its place.
+    let status = reopen(&store).provisiond_status(ORIGIN);
+    assert_eq!(status["approval"], Value::Null);
+    assert_eq!(status["bought"], json!(approval("machine-a", 800)));
     let approve_delete = |id: &str| DeleteApproval {
         machine: "machine-a".into(),
         vendor_id: id.into(),
@@ -1435,6 +1439,7 @@ fn provisiond_lost_delete_stops_contact_only_after_exact_deletion_evidence() {
         store.provisiond_status(ORIGIN)["gone"],
         json!(["machine-a"])
     );
+    assert_eq!(store.provisiond_status(ORIGIN)["bought"], Value::Null);
     let read =
         block_on(store.provisiond_read(&mut api, ORIGIN, Read::Machine { id: MACHINE.into() }))
             .unwrap();

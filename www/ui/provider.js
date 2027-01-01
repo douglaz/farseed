@@ -413,6 +413,22 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     workspace.reviewRental();
     readBalance();
   }
+  // The same server again, in the place of one that never proved itself. Nothing is deleted before its price is known.
+  async function replace() {
+    const {machine, offer, region, relay} = status.bought, from = workspace.view();
+    await load();
+    if (workspace.view() !== from) return;
+    const card = cards.find(card => card.key === cardKey(offer, region));
+    if (!card) return rented.giveUp(machine, {note: 'This size is not for sale right now, so Farseed cannot order the same again. Look again later, or delete this server and choose another one.'});
+    return rented.giveUp(machine, {next: {total: card.total, order() {
+      chosen = card.key;
+      order = {card, relay, machine: freeName()};
+      nameTyped = false;
+      answer = step = undefined;
+      left = mine = true;
+      return place();
+    }}});
+  }
   async function readBalance() {
     if (!status.account || status.closed || quiet > Date.now()) return;
     const at = visit;
@@ -768,9 +784,14 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       case 'closed': return {title: 'Your balance was closed', text: ['The provider closes a balance that is not paid in time. Enter your invitation code to open a new one. It gets a new recovery code, and the old one is of no use any more.',
         ...(got.invoice_issued === false ? [] : ['An invoice may still be open. Do not pay it any more.'])], invitation: 'm16-again',
         after: 'Did you pay into it? Then do not open a new one. Use its recovery code.', recovery: 'm16-closed'};
-      case 'identity': return {title: 'Farseed did not connect to this server',
-        text: [`It did not prove in time that it is the server you ordered. Delete it and order again. If this stays, write to the provider: ${settings.contact}.`],
-        main: ['Delete this server', () => rented.giveUp(name())], copy: true};
+      case 'identity': {
+        const scene = {title: 'Farseed did not connect to this server', copy: true}, contact = `If this stays, write to the provider: ${settings.contact}.`;
+        // A dedicated server ends on a later date, so the same one is not ordered in its place.
+        if (status.bought?.machine !== name() || status.bought.offer.dedicated) return {...scene, main: ['Delete this server', () => rented.giveUp(name())],
+          text: [`It did not prove in time that it is the server you ordered. Delete it and order again. ${contact}`]};
+        return {...scene, main: ['Replace this server', replace], more: [['Only delete it', () => rented.giveUp(name())]],
+          text: [`It did not prove in time that it is the server you ordered. Farseed can delete it and order the same one again from your balance. ${contact}`]};
+      }
       case 'pinned': return {title: 'Your server is not saved yet', text: ['The connection worked, but this browser has not saved the server. Try again. If this stays, write to the provider.'],
         main: ['Try again', () => go()], copy: true};
       case 'gone': return {title: 'This server is gone', text: ['The provider deleted it.'], main: ['Choose a new server', choose]};

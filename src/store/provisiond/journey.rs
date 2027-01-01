@@ -544,7 +544,9 @@ impl<S: Storage> Store<S> {
         let contact_until_ms = self
             .certificate_deadline(&p.plan.approval.machine)
             .map(|seconds| seconds * 1000);
-        json!({"phase":phase,"approval":approval,"machines":self.owned_machines(account),
+        // What was ordered, for a server that runs and may have to be replaced by the same one.
+        let bought = (p.endpoint.is_some() && p.gone.is_none()).then_some(&p.plan.approval);
+        json!({"phase":phase,"approval":approval,"bought":bought,"machines":self.owned_machines(account),
             "contact_until_ms":contact_until_ms,
             // The provider ended this order and names no machine: nothing was bought.
             "without_server":(p.failed.is_some() && p.vendor_machine.is_none() && p.late_machine.is_none())

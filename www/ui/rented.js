@@ -116,7 +116,15 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     const works = view.error === WORKING, wait = (works || view.phase === 'rate_limited') && !['silent', 'working', undefined].includes(state(seen.get(machine)));
     if (!wait) seen.set(machine, view.error ? {phase: works ? 'working' : 'silent'} : view);
     if (machine === here.machine) here.renew = works ? 'working' : wait && here.renew;
-    if (view.phase === 'gone') await readStatus();
+    if (view.phase === 'gone') {
+      await readStatus();
+      // The same server again was approved with the deletion, for as long as this screen stays open.
+      const {next} = here;
+      if (next && !here.job && machine === here.machine && still(here)) {
+        here.next = undefined;
+        return next.order();
+      }
+    }
     if (machine === here.machine) again(works ? RENTED_PACE.working : wait ? 0 : pace(got()), read);
     return wait ? undefined : seen.get(machine);
   }
@@ -214,10 +222,12 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   async function back(answer = {}, words = () => '') {
     if (answer.phase === 'extension_refused') return refused(answer);
     if (['extension_accepted', 'extension_reviving'].includes(answer.phase)) begun = undefined;
-    const at = enter(here.machine, undefined, {note: answer.error ? words() : answer.phase === 'extension_accepted' ? 'The provider confirmed the added time.' : ''});
+    const at = enter(here.machine, undefined, {next: here.next, note: answer.error ? words() : answer.phase === 'extension_accepted' ? 'The provider confirmed the added time.' : ''});
     workspace.showRented(at.machine, 'machine-detail');
     const view = await read(at);
     if (answer.error) at.note = words(view);
+    // Nothing was deleted, so nothing is ordered either.
+    if (plain(view) && !view.deletion) at.next = undefined;
   }
   function refused({answer: {refused}, retry_at_ms, approval}) {
     const {cap_too_low, insufficient_balance} = refused.reason;
@@ -263,7 +273,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
       if (done.dropped) return;
       if (done.error) return read(at);
     }
-    await open('delete');
+    await open('delete', {next: at.next});
   }
 
   // ---- Drawing.
@@ -325,6 +335,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   function drawState(parent, view) {
     const word = state(view), {machine: server = {}, extension, deletion} = view, failed = failedOrder(here.machine);
     if (here.note) el(parent, 'p', here.note).setAttribute('role', 'status');
+    if (here.next) el(parent, 'p', 'When this server is deleted, Farseed orders the same one again. Keep this page open until then.').setAttribute('role', 'status');
     const box = el(parent, 'section', '', word === 'grace' ? 'step needs-care' : 'step');
     const scene = (title, ...lines) => { el(box, 'h2', title); for (const line of lines) el(box, 'p', line); };
     const giveUp = () => {
@@ -517,7 +528,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
 
   const savedHere = name => Boolean(vault().report.poc_targets?.some(server => server.machine === name));
   function drawDelete(parent) {
-    const {machine, note} = here;
+    const {machine, note, next} = here;
     const approval = {machine, vendor_id: vendorId(machine), acknowledge_destruction: true, abandon_unfinished: !savedHere(machine), modes: modes(got())};
     if (note) el(parent, 'p', note).setAttribute('role', 'status');
     const view = got() ?? {}, address = view.machine?.public_ips?.[0] ?? vault().report.poc_targets?.find(server => server.machine === machine)?.host;
@@ -531,12 +542,16 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     if (openCommands().length) return drawOpenCommands(box);
     el(box, 'p', 'The server and everything on it are deleted. Nobody can bring them back.');
     el(box, 'p', 'What you paid for and did not use goes back into your balance. It is not paid out.');
-    el(box, 'p', 'Some servers end only on a later date that the provider sets. Farseed then shows the date, and the server is paid from your balance until then.');
+    if (next) {
+      el(box, 'p', `Then Farseed orders the same server again: at most ${sats(next.total)} sats for 30 days${relay.cost()} It is paid from your balance, and you pay only what is missing. Its address and name are new.`);
+      if (relay.paid()) el(box, 'p', 'The new server takes another place of your relay pass.');
+    } else el(box, 'p', 'Some servers end only on a later date that the provider sets. Farseed then shows the date, and the server is paid from your balance until then.');
     if (approval.vendor_id) el(box, 'p', `The server’s ID at ${settings().name}: ${approval.vendor_id}`);
     // A restored vault does not see a session that another device still runs.
     if (vault().report.restored) el(box, 'p', 'If another phone is still working on this server, that work is lost too.');
     for (const line of stillTrue()) el(box, 'p', line);
-    ticked(box, 'm16-delete', `Delete ${machine}${address ? ` at ${address}` : ''} with everything on it.`, 'Delete server', at => remove(at, approval), {name: 'danger'});
+    const words = `Delete ${machine}${address ? ` at ${address}` : ''} with everything on it`;
+    ticked(box, 'm16-delete', next ? `${words}, and buy the same server again for at most ${sats(next.total)} sats, with the same access for Farseed.` : `${words}.`, next ? 'Delete and order again' : 'Delete server', at => remove(at, approval), {name: 'danger'});
   }
 
   function draw() {
@@ -570,7 +585,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     else if (!shut && !slots.server.hidden) {
       // A wait or a paid time that ends changes what the buttons do, with no new word from the provider.
       const failed = failedOrder(name);
-      paint(slots.server, [here.machine, failed, got(), here.note, said(), graceEnd(got()) <= Date.now(), waiting(got()?.machine ?? got()), held === here.machine && holds(name), relay.lasts(name)], () => {
+      paint(slots.server, [here.machine, failed, got(), here.note, Boolean(here.next), said(), graceEnd(got()) <= Date.now(), waiting(got()?.machine ?? got()), held === here.machine && holds(name), relay.lasts(name)], () => {
         if (failed) drawFailedOrder(slots.server, failed);
         if (got()) drawState(slots.server, got());
         else el(slots.server, 'p', 'Asking the provider…', 'step').setAttribute('role', 'status');
@@ -582,9 +597,9 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     if (!slots.job.hidden) {
       const left = graceEnd(got()) - Date.now();
       if (left > 0) turn = setTimeout(draw, Math.min(left + 200, 0x7fffffff));
-      const text = job === 'delete' ? `Delete ${machine}?` : paid && kind(paid) === 'paying' ? 'Pay for 30 more days' : 'Add 30 days';
+      const text = job === 'delete' ? `${here.next ? 'Replace' : 'Delete'} ${machine}?` : paid && kind(paid) === 'paying' ? 'Pay for 30 more days' : 'Add 30 days';
       if (title.textContent !== text) title.textContent = text;
-      paint(slots.job, [machine, job, price, paid, here.note, here.renew, said(), got()?.standing_modes, String(openCommands()), holds(machine), vendorId(machine), savedHere(machine), left <= 0, paid && kind(paid), waiting(paid ?? price?.answer), unkept(), relay.lasts(machine)], () => {
+      paint(slots.job, [machine, job, price, paid, here.note, here.next?.total, here.renew, said(), got()?.standing_modes, String(openCommands()), holds(machine), vendorId(machine), savedHere(machine), left <= 0, paid && kind(paid), waiting(paid ?? price?.answer), unkept(), relay.lasts(machine)], () => {
         if (here.renew) drawWait(slots.job);
         else (job === 'delete' ? drawDelete : drawTime)(slots.job);
       });
@@ -609,9 +624,10 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     },
     forget() { seen.clear(); held = begun = undefined; enter(); },
     // A server that did not prove itself is given up from its order.
-    giveUp(name) {
+    // `next`: the same server, ordered when this one is gone. `note`: why there is none.
+    giveUp(name, more) {
       enter(name);
-      return open('delete');
+      return open('delete', more);
     },
     label,
   };

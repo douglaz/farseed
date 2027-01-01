@@ -682,6 +682,79 @@ export const rentalScenarios = {
     says('You deleted it.');
     says('Choose a new server');
   },
+  // One press deletes such a server and orders the same one again. It holds while its screen is open, and no longer.
+  async rentalReplace({q, open, expect, press, says, check, seen, asks, world, account, endpoint, orderSmall, later, running, serve, send, report, shot, hide}) {
+    account();
+    await open();
+    await orderSmall();
+    const {deposit_sats, ...bought} = world.status.approval, offers = world.offers;
+    const gone = () => {
+      world.machine = running({phase: 'gone'}, {state: 'deleted', end_reason: 'customer'});
+      world.status = {...world.status, phase: 'gone', bought: null, machines: [], gone: ['server-1']};
+    };
+    const late = async more => {
+      world.offers = offers;
+      world.machine = running();
+      world.status = {...world.status, phase: 'first_contact', approval: null, bought: {...bought, ...more}, machines: [{machine: 'server-1', vendor_id: 'v1'}], gone: []};
+      world.advance = {phase: 'first_contact', endpoint, status: {refused: 'host-introduction-expired'}};
+      workspace.go('home');
+      hide(true);
+      hide(false);
+      send(report());
+      await serve();
+      q('[data-machine-name="server-1"]').click();
+      await serve();
+      says('Farseed did not connect to this server');
+    };
+    const agree = async () => {
+      await press('Replace this server');
+      expect('rented-server', 'its replacement');
+      says('Replace server-1?');
+      says('orders the same server again: at most 11,000 sats for 30 days');
+      says('buy the same server again for at most 11,000 sats, with the same access for Farseed.');
+      check(asks('delete').length === deleted, 'nothing is deleted before the tick');
+      q('#m16-delete').click();
+      await press('Delete and order again');
+      deleted++;
+      says('The server is being deleted');
+      says('orders the same one again. Keep this page open');
+      check(asks('approve').length === orders, 'nothing is ordered before the server is gone');
+    };
+    let deleted = 0, orders = 1;
+    // A dedicated server, and a size that is not for sale, can only be deleted.
+    await late({offer: {...bought.offer, dedicated: true}});
+    check(!seen().includes('Replace this server'), 'a dedicated server is only deleted');
+    await late();
+    await shot('X1');
+    world.offers = offers.filter(offer => offer.id !== bought.offer.id);
+    await press('Replace this server');
+    says('This size is not for sale right now, so Farseed cannot order the same again.');
+    says('Delete server-1 at 192.0.2.10 with everything on it.');
+    check(!seen().includes('order again'), 'no order is promised');
+    // Whoever leaves the screen orders nothing by that press.
+    await late();
+    await agree();
+    workspace.go('home');
+    await serve();
+    gone();
+    await later();
+    q('[data-machine-name="server-1"]')?.click();
+    await serve();
+    check(asks('approve').length === orders, 'a screen that was left orders nothing');
+    await late();
+    await press('Replace this server');
+    await shot('X2');
+    workspace.go('home');
+    await late();
+    await agree();
+    await shot('X3');
+    gone();
+    await later();
+    check(asks('approve').length === ++orders, 'the same server is ordered once');
+    const {plan} = asks('approve').at(-1);
+    check(plan.machine === 'server-2' && plan.offer.id === bought.offer.id && plan.region === bought.region && plan.relay === bought.relay && plan.max_commitment_sats === 11000, `the same order: ${JSON.stringify(plan)}`);
+    expect('rent-pay', 'the new order');
+  },
   // A payment request that was refused stays refused until the person asks for a new one.
   async rentalPaymentRefused({open, check, asks, press, says, account, invoice, orderSmall, comeBack}) {
     account();

@@ -6,6 +6,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 const RETRY_MS: i32 = 3_000;
+/// The page waits two minutes for an answer, so a server that is not up yet is left to its next question.
+const ROUND_MS: f64 = 60_000.0;
 
 thread_local! {
     static VISIBLE: Cell<bool> = const { Cell::new(false) };
@@ -80,6 +82,7 @@ enum ContactStep {
 async fn run(attempt: &Attempt, stop: &Rc<wait::Stop>) -> Result<Outcome, Refusal> {
     #[cfg(feature = "tracer")]
     crate::testonly::session_point("first_contact_before_dial").await;
+    let round_ends = js_sys::Date::now() + ROUND_MS;
     loop {
         let current = attempt.clone();
         let step = with_connection_writer(async move |store| {
@@ -165,6 +168,10 @@ async fn run(attempt: &Attempt, stop: &Rc<wait::Stop>) -> Result<Outcome, Refusa
             Err(Refusal::HostIntroduction(host_certificate::Refusal::PlainKey)) => (),
             Err(Refusal::Relay { ref reason, .. }) if pin.is_none() && reason == "dial" => (),
             Err(err) => return Err(safe_failure(err)),
+        }
+        // With the time over, the next turn settles the introduction.
+        if attempt.remaining_ms() > 0 && js_sys::Date::now() >= round_ends {
+            return Ok(Outcome::Paused);
         }
         relay_wait(RETRY_MS.min(attempt.remaining_ms()), stop).await?;
     }
