@@ -342,8 +342,8 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
         scene(...busy);
         return;
       case 'deleting':
-        if (Date.parse(server.ends_at) > Date.now()) {
-          scene('The server ends later', `The provider ends this server on ${day(server.ends_at)}. Until then it is still paid from your balance. Farseed does not connect to it any more.`);
+        if (server.state === 'cancellation_scheduled') {
+          scene('The server ends later', `The date the provider set for its end: ${day(server.ends_at)}. Until it has ended, it is still paid from your balance. Farseed does not connect to it any more.`);
         } else scene('The server is being deleted', 'Farseed does not connect to it any more. What you paid for and did not use goes back into your balance.');
         return;
       case 'deletion_unknown':

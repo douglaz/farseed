@@ -935,7 +935,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         ['Price', `At most ${sats(card.total)} sats for 30 days of server${relay.cost()}`],
       ]) { el(list, 'dt', term); el(list, 'dd', value); }
       if (offer.dedicated) el(box, 'p', 'This is one real machine. It usually takes 20 to 45 minutes until it is ready, sometimes longer.');
-      if (offer.dedicated) el(box, 'p', 'Farseed must make its first connection within 2 hours after the order is sent, and it is sent when your payment arrives. Come back well before that, unlock your vault and keep the page open until the connection is made. After 2 hours Farseed cannot use this server any more: you can only delete it, and the time until then is paid.');
+      if (offer.dedicated) el(box, 'p', 'Farseed must make its first connection within 2 hours after it sends the order. It sends the order as soon as your balance is enough. Come back well before that, unlock your vault and keep the page open until the connection is made. If there is no connection by then, Farseed can never use this server: you can only delete it, and the time until then is paid.');
       if (minimum) el(box, 'p', `You pay ${sats(minimum)} sats, the smallest first payment. The rest stays in your balance.`);
       else if (first) el(box, 'p', `The smallest payment that opens your balance is ${sats(first)} sats. This order needs at least that.`);
       else if (known >= card.total) el(box, 'p', `Your balance has ${sats(known)} sats, so there is nothing to pay now.`);
