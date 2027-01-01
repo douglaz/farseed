@@ -2,6 +2,8 @@
 // are the real programs (provisiond-lab.mjs); the hosting company is a stand-in, and the server is a
 // container that boots from the start data the company was given.
 // LAB_PROVIDER=robot rents a dedicated server instead of a cloud one.
+// LAB_AWAY=450,60 closes the page for so many seconds after each order, and has the server replaced after all
+// but the last. Build the page with a shorter placeholder_introduction_seconds for it (src/bundle/timing.toml).
 // By hand, at the end of a stage: node scripts/check-provisiond-journey.mjs <provisiond checkout> <first port> [<paid-tcp-relay checkout>]
 // Without the last argument the relay is the person's own. With it, the person buys a pass from the relay
 // program that sells them.
@@ -114,6 +116,7 @@ macaroon_file = "${at('macaroon')}"
 }
 
 await journey({
+  away: process.env.LAB_AWAY?.split(',').map(Number),
   api: customer, account: dedicated ? 'robot' : 'hetzner', offer: dedicated ? '1' : 'small', patience: {payment: 60, company: dedicated ? 300 : 60, setup: 420},
   start: startLab, pay: payRegtest, asReal, sellPasses: passRelaySource && sellPasses,
   invitation: async () => (await localApi(operator, '/v1/invitations', {}, (await readFile(join(data, 'service/operator-token'), 'utf8')).trim())).value.invitation_code,

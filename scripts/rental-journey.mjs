@@ -5,13 +5,14 @@
 import {spawn} from 'node:child_process';
 import {lookup} from 'node:dns/promises';
 import {createInterface} from 'node:readline';
-import {readFile, writeFile} from 'node:fs/promises';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {expect, run, startApp, startFront, stopLab, waitFor} from './provisiond-lab.mjs';
 import {openPhone} from './lab-phone.mjs';
 
-const machine = 'my-server', passphrase = 'a long passphrase for the lab', phones = [], proved = [];
+let machine = 'my-server';
+const passphrase = 'a long passphrase for the lab', phones = [], proved = [];
 // The link to the wallet, whatever its words are: they name the amount, but not for every invoice.
 const gone = /This server is gone/;
 const wallet = '[href^="lightning:"]', link = `[...document.querySelectorAll('${wallet}')].find(node => node.checkVisibility())?.href`;
@@ -140,6 +141,34 @@ async function openKept(phone, recovery) {
   await need(phone, '[data-rental-balance]');
 }
 
+// The person closes the page and opens it again after some time. Nothing runs for the server meanwhile.
+async function away(phone, origin, seconds) {
+  await phone.open('about:blank');
+  // In short waits: a long one would keep the way from ending when it is stopped.
+  for (const end = Date.now() + seconds * 1000; Date.now() < end;) { goesOn(); await delay(Math.min(5_000, end - Date.now())); }
+  await phone.open(origin + '/');
+  await fill(phone, '#tau-passphrase', passphrase);
+  await phone.tap('#tau-unlock');
+  // The page opens on the unfinished order by itself.
+  await waitFor(async () => await phone.screen() === 'rent-pay', 'the page does not open on the order', 40)
+    .catch(async error => { throw Error(`${error.message}. The screen: ${await screenOf(phone)}`); });
+}
+// The return was too late for the first connection: one press deletes the server and orders the same one again.
+async function replaceServer(phone) {
+  await press(phone, 'Replace this server', world.patience.company);
+  await need(phone, '[id^=m16-replace]');
+  const sats = /at most ([\d,]+) sats for 30 days/.exec(await phone.text())?.[1];
+  expect(sats, 'the replacement names no limit');
+  await world.limit?.(Number(sats.replaceAll(',', '')));
+  await phone.tap('[id^=m16-replace]');
+  goesOn();
+  await phone.tap('Delete and order again');
+  await waitFor(async () => await phone.screen() === 'rent-pay', 'no new order', world.patience.company);
+  // The page names the new server itself. The old one is gone before it is ordered.
+  machine = 'server-1';
+  await payIfAsked(phone, /Your server is on its way/, 60);
+}
+
 // The server, and the relay that reaches it: with a pass bought here, or the person's own.
 async function choose(phone) {
   // A provider shows what it sells only after the first payment.
@@ -262,7 +291,7 @@ async function staysOn(phone, says) {
   return await now() && await delay(15_000, true) && await now();
 }
 // The provider took no order, and the page knows it. A lost order, or one that may have a server, has other words.
-const refused = phone => staysOn(phone, () => phone.wait(/Nothing (was bought|is ordered yet)\./, 5));
+const refused = phone => staysOn(phone, () => phone.wait(/(Nothing|No server) (was bought|is ordered yet)\./, 5));
 const noOrder = 'the provider took no order, so there is no server.';
 // The end of every way with an order: the vault is opened in a fresh browser, and the page asks the provider
 // for the server. If it is still there, it is deleted from whatever state it is in. Returns what the last line
@@ -281,15 +310,18 @@ async function goneOrDeleted(phone, origin, recovery) {
       if (await refused(phone)) return noOrder;
       // The first contact goes on by itself here, once the relay lets this phone in. A server that never proved itself is offered for deletion when its time is over.
       let added = Boolean(world.sellPasses);
+      const offered = async () => { for (const words of ['Only delete it', 'Delete this server']) if (await phone.wait(words, 1)) return words; };
       await waitFor(async () => {
         if (!added && await phone.wait('#m13-copy-relay-entry', 1)) { added = true; await letIn(phone); }
-        return await phone.screen() !== screen || phone.wait('Delete this server', 1);
+        return await phone.screen() !== screen || offered();
       }, 'the page offers no deletion', world.patience.company);
       if (await phone.screen() !== screen) continue;
-      await phone.tap('Delete this server');
+      await phone.tap(await offered());
       await confirmDelete(phone);
       return undefined;
     }
+    // A replacement may have been ordered, or not yet.
+    if (screen === 'home' && !await phone.wait(`[data-machine-name="${machine}"]`, 3)) machine = machine === 'my-server' ? 'server-1' : 'my-server';
     await phone.tap(screen === 'home' ? `[data-machine-name="${machine}"]` : '#m4-back');
   }
   if (await phone.wait(gone, 10)) return 'the provider shows no server any more.';
@@ -326,6 +358,9 @@ export async function journey(given) {
   // An error that nobody waits for ends the way too, and never the cleanup after it.
   process.on('uncaughtException', error => { console.error(hide(error.stack ?? error)); halt(error); });
   let recovery, origin;
+  // A browser does not start without its folder for temporary files. That of a development shell may be cleaned away
+  // during a long run, and then the last browser, which deletes the server, would not start either.
+  const scratch = process.env.TMPDIR = await mkdtemp('/tmp/farseed-journey-');
   const steps = async () => {
     if (world.api.startsWith('https:')) direct = await ruleFor(new URL(world.api).hostname);
     goesOn();
@@ -344,7 +379,16 @@ export async function journey(given) {
     else recovery = await walk('the invitation, the recovery code and the first payment', async () => openBalance(first, await world.invitation()));
     await walk(world.sellPasses ? 'the server chosen, and a relay pass bought for it' : 'the server chosen, with a relay of one’s own', () => choose(first));
     await walk('the order and its payment', () => order(first));
+    // `away`: how many seconds the person is away after each order. Every time but the last is too long.
+    for (const seconds of world.away?.slice(0, -1) ?? []) {
+      await walk(`a return after ${Math.round(seconds / 60)} minutes, too late for the first connection`, async () => {
+        await away(first, origin, seconds);
+        await need(first, 'Replace this server', world.patience.company);
+      });
+      await walk('the old server deleted and the same one ordered again, with one approval', () => replaceServer(first));
+    }
     server = await world.server?.(walk);
+    if (world.away) await walk(`a return after ${Math.round(world.away.at(-1) / 60)} minutes, in time`, () => away(first, origin, world.away.at(-1)));
     if (!world.sellPasses) await walk('the relay entry of “Secure connection”, with this server’s address', async () => {
       await need(first, '#m13-copy-relay-entry', world.patience.company);
       await letIn(first);
@@ -382,7 +426,7 @@ export async function journey(given) {
       await second.fill('#m10-restore-list', list);
       for (const field of ['#tau-passphrase', '#tau-confirm']) await second.fill(field, passphrase);
       await second.tap('#m10-restore-submit');
-      await need(second, /my-server\nHealthy/, 60);
+      await need(second, RegExp(`${machine}\\nHealthy`), 60);
     });
     await walk('the balance opened on the second phone', async () => {
       await fill(second, '#m16-old-code', recovery);
@@ -418,5 +462,6 @@ export async function journey(given) {
     relay?.kill();
     await world.stop?.();
     await stopLab();
+    await rm(scratch, {recursive: true, force: true});
   }
 }
