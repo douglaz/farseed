@@ -82,7 +82,9 @@ enum State {
         authority: String,
         deadline: u64,
     },
-    Expired,
+    Expired {
+        deadline: u64,
+    },
     Consumed {
         installation: u64,
         fingerprint: Option<String>,
@@ -231,12 +233,12 @@ impl<S: Storage> Store<S> {
             .find(|intro| intro.binding.identity == binding.identity)
     }
 
-    /// Until when a machine without a pin may still prove itself, in seconds.
+    /// Until when a machine without a pin may, or could, prove itself, in seconds.
     pub(super) fn certificate_deadline(&self, machine: &str) -> Option<u64> {
         let binding = self.certificate_binding(machine)?;
         match self.introduction(&binding)?.state {
-            State::Open { deadline, .. } => Some(deadline),
-            State::Expired | State::Consumed { .. } => None,
+            State::Open { deadline, .. } | State::Expired { deadline } => Some(deadline),
+            State::Consumed { .. } => None,
         }
     }
 
@@ -369,7 +371,7 @@ impl<S: Storage> Store<S> {
                     .await
                     .map_err(pins::Refused::Journal)?;
             }
-            State::Expired => {}
+            State::Expired { .. } => {}
             State::Consumed { .. } => return Ok(false),
         }
         Err(pins::Refused::Introduction(Refusal::Expired))
@@ -466,7 +468,7 @@ impl<S: Storage> Store<S> {
                     removed,
                 })
             }
-            State::Open { .. } | State::Expired => {
+            State::Open { .. } | State::Expired { .. } => {
                 if self.host_certificate_open(machine).await? {
                     Ok(ContactStatus::Open)
                 } else {
@@ -671,7 +673,9 @@ impl<S: Storage> Store<S> {
                     authority: authority.clone(),
                 }
             }
-            (Record::Expired { .. }, Some(State::Open { .. })) => State::Expired,
+            (Record::Expired { .. }, Some(State::Open { deadline, .. })) => State::Expired {
+                deadline: *deadline,
+            },
             (
                 Record::Consumed {
                     installation,

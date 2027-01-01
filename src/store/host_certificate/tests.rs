@@ -139,8 +139,15 @@ fn certificate_introduction_is_public_and_a_deadline_cannot_reopen() {
     let mut store = reopen(store.storage(), extra);
     let binding = store.certificate_binding(MACHINE).unwrap();
     assert!(
-        matches!(store.introduction(&binding).unwrap().state, State::Expired),
+        matches!(
+            store.introduction(&binding).unwrap().state,
+            State::Expired { .. }
+        ),
         "unlock must replay expiration before another clock check"
+    );
+    assert!(
+        store.certificate_deadline(MACHINE).unwrap() < now().unwrap(),
+        "the time that is over stays known"
     );
     assert_eq!(
         block_on(store.host_certificate_open(MACHINE)),

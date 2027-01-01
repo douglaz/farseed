@@ -92,7 +92,7 @@ pub async fn test_first_contact_state(handoff: bool) -> Result<String, String> {
     let intro = store.introduction(&binding).ok_or(INELIGIBLE)?;
     let (state, deadline) = match intro.state {
         State::Open { deadline, .. } => ("open", Some(deadline)),
-        State::Expired => ("expired", None),
+        State::Expired { .. } => ("expired", None),
         State::Consumed { removed: false, .. } => {
             ("consumed", intro.endpoint.as_ref().map(|c| c.deadline))
         }
