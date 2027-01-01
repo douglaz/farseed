@@ -75,6 +75,7 @@ pub async fn connect(endpoint: TargetRecord) -> Result<Outcome, Refusal> {
 }
 
 enum ContactStep {
+    Paused,
     Dial(Session, Target, Option<String>),
     Pinned(String),
 }
@@ -88,6 +89,9 @@ async fn run(attempt: &Attempt, stop: &Rc<wait::Stop>) -> Result<Outcome, Refusa
         let step = with_connection_writer(async move |store| {
             let status = current.status(store).await?;
             let pin = match status {
+                ContactStatus::Open if js_sys::Date::now() >= round_ends => {
+                    return Ok(ContactStep::Paused);
+                }
                 ContactStatus::Open => None,
                 ContactStatus::Pinned {
                     fingerprint,
@@ -112,6 +116,7 @@ async fn run(attempt: &Attempt, stop: &Rc<wait::Stop>) -> Result<Outcome, Refusa
         .await
         .ok_or_else(unavailable)??;
         let (session, target, pin) = match step {
+            ContactStep::Paused => return Ok(Outcome::Paused),
             ContactStep::Dial(session, target, pin) => (session, target, pin),
             ContactStep::Pinned(fingerprint) => {
                 let mut endpoint = attempt.contact.endpoint.clone();
@@ -132,13 +137,14 @@ async fn run(attempt: &Attempt, stop: &Rc<wait::Stop>) -> Result<Outcome, Refusa
             #[cfg(feature = "tracer")]
             false,
         );
-        // The browser's deadline bounds an open introduction, including a dial already in flight.
+        // The browser's deadline and the round bound an open introduction, including a dial already in flight.
         // After consumption the ordinary transport timers govern sign-in and cleanup.
         let outcome = if pin.is_none() {
             use futures_util::future::{Either, select};
             let result = {
                 let opening = std::pin::pin!(opening);
-                let limit = std::pin::pin!(relay_wait(attempt.remaining_ms(), stop));
+                let round_ms = (round_ends - js_sys::Date::now()).ceil() as i32;
+                let limit = std::pin::pin!(relay_wait(attempt.remaining_ms().min(round_ms), stop));
                 match select(opening, limit).await {
                     Either::Left((result, _)) => Some(result),
                     Either::Right((waited, _)) => {
@@ -168,10 +174,6 @@ async fn run(attempt: &Attempt, stop: &Rc<wait::Stop>) -> Result<Outcome, Refusa
             Err(Refusal::HostIntroduction(host_certificate::Refusal::PlainKey)) => (),
             Err(Refusal::Relay { ref reason, .. }) if pin.is_none() && reason == "dial" => (),
             Err(err) => return Err(safe_failure(err)),
-        }
-        // With the time over, the next turn settles the introduction.
-        if attempt.remaining_ms() > 0 && js_sys::Date::now() >= round_ends {
-            return Ok(Outcome::Paused);
         }
         relay_wait(RETRY_MS.min(attempt.remaining_ms()), stop).await?;
     }

@@ -414,20 +414,28 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     readBalance();
   }
   // The same server again, in the place of one that never proved itself. Nothing is deleted before its price is known.
-  async function replace() {
-    const {machine, offer, region, relay} = status.bought, from = workspace.view();
+  async function replace(changed) {
+    const {bought} = status, {machine, offer, region} = bought, from = workspace.view(), same = bought.relay === relay.url();
+    const words = offer => `${size(offer)} · ${system(offer.image)}`;
+    const find = () => cards.find(card => card.key === cardKey(offer, region) && words(card.offer) === words(offer));
     await load();
     if (workspace.view() !== from) return;
-    const card = cards.find(card => card.key === cardKey(offer, region));
-    if (!card) return rented.giveUp(machine, {note: 'This size is not for sale right now, so Farseed cannot order the same again. Look again later, or delete this server and choose another one.'});
-    return rented.giveUp(machine, {next: {total: card.total, order() {
-      chosen = card.key;
-      order = {card, relay, machine: freeName()};
-      nameTyped = false;
-      answer = step = undefined;
-      left = mine = true;
-      return place();
-    }}});
+    const card = find();
+    if (!card) return rented.giveUp(machine, {note: 'This server is not for sale right now, so Farseed cannot order the same again. Look again later, or delete it and choose another one.'});
+    return rented.giveUp(machine, {note: changed, next: {
+      total: card.total, cost: same ? relay.cost() : '. It uses the same relay as before.', place: same && relay.paid(),
+      // Asked on the press, before anything is deleted.
+      async holds() { await load(); return find()?.total <= card.total; },
+      again: () => replace('The price changed. Nothing is deleted yet.'),
+      order() {
+        chosen = card.key;
+        order = {card, relay: bought.relay, machine: freeName()};
+        nameTyped = false;
+        answer = step = undefined;
+        left = mine = true;
+        return place();
+      },
+    }});
   }
   async function readBalance() {
     if (!status.account || status.closed || quiet > Date.now()) return;
@@ -789,7 +797,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         // A dedicated server ends on a later date, so the same one is not ordered in its place.
         if (status.bought?.machine !== name() || status.bought.offer.dedicated) return {...scene, main: ['Delete this server', () => rented.giveUp(name())],
           text: [`It did not prove in time that it is the server you ordered. Delete it and order again. ${contact}`]};
-        return {...scene, main: ['Replace this server', replace], more: [['Only delete it', () => rented.giveUp(name())]],
+        return {...scene, main: ['Replace this server', () => replace()], more: [['Only delete it', () => rented.giveUp(name())]],
           text: [`It did not prove in time that it is the server you ordered. Farseed can delete it and order the same one again from your balance. ${contact}`]};
       }
       case 'pinned': return {title: 'Your server is not saved yet', text: ['The connection worked, but this browser has not saved the server. Try again. If this stays, write to the provider.'],

@@ -713,7 +713,7 @@ export const rentalScenarios = {
       says('orders the same server again: at most 11,000 sats for 30 days');
       says('buy the same server again for at most 11,000 sats, with the same access for Farseed.');
       check(asks('delete').length === deleted, 'nothing is deleted before the tick');
-      q('#m16-delete').click();
+      q('[id^=m16-replace]').click();
       await press('Delete and order again');
       deleted++;
       says('The server is being deleted');
@@ -728,7 +728,7 @@ export const rentalScenarios = {
     await shot('X1');
     world.offers = offers.filter(offer => offer.id !== bought.offer.id);
     await press('Replace this server');
-    says('This size is not for sale right now, so Farseed cannot order the same again.');
+    says('This server is not for sale right now, so Farseed cannot order the same again.');
     says('Delete server-1 at 192.0.2.10 with everything on it.');
     check(!seen().includes('order again'), 'no order is promised');
     // Whoever leaves the screen orders nothing by that press.
@@ -741,9 +741,32 @@ export const rentalScenarios = {
     q('[data-machine-name="server-1"]')?.click();
     await serve();
     check(asks('approve').length === orders, 'a screen that was left orders nothing');
+    // It sells out, or costs more, while the screen stays open: nothing is deleted.
     await late();
     await press('Replace this server');
     await shot('X2');
+    world.offers = offers.map(offer => ({...offer, recurring_price: {...offer.recurring_price, amount_sats: offer.recurring_price.amount_sats + 500}}));
+    q('[id^=m16-replace]').click();
+    await press('Delete and order again');
+    says('The price changed. Nothing is deleted yet.');
+    says('buy the same server again for at most 11,500 sats');
+    check(!q('[id^=m16-replace]').checked, 'the new price asks for a new tick');
+    world.offers = [];
+    q('[id^=m16-replace]').click();
+    await press('Delete and order again');
+    says('This server is not for sale right now, so Farseed cannot order the same again.');
+    check(asks('delete').length === deleted, 'nothing is deleted');
+    // The provider does not delete it: nothing is ordered, also when the server ends later.
+    await late();
+    await agree();
+    world.machine = running({deletion: {phase: 'delete_refused'}});
+    await later();
+    says('The provider did not delete the server');
+    check(!seen().includes('orders the same one again'), 'no order is promised');
+    gone();
+    await press('Delete it again');
+    await later();
+    check(asks('approve').length === orders, 'nothing is ordered for a server that was not deleted');
     workspace.go('home');
     await late();
     await agree();
