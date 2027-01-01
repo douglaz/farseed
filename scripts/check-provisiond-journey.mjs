@@ -1,20 +1,33 @@
 // The journey of rental-journey.mjs in the lab. The provider, its ledger and its Lightning node on regtest
 // are the real programs (provisiond-lab.mjs); the hosting company is a stand-in, and the server is a
 // container that boots from the start data the company was given.
+// LAB_PROVIDER=robot rents a dedicated server instead of a cloud one.
 // By hand, at the end of a stage: node scripts/check-provisiond-journey.mjs <provisiond checkout> <first port> [<paid-tcp-relay checkout>]
 // Without the last argument the relay is the person's own. With it, the person buys a pass from the relay
 // program that sells them.
 import {execFileSync, spawn} from 'node:child_process';
-import {mkdir, readFile, writeFile} from 'node:fs/promises';
+import {mkdir, readFile, readdir, writeFile} from 'node:fs/promises';
 import {createServer, request} from 'node:https';
 import {join, resolve} from 'node:path';
-import {asReal, customer, data, expect, firstPort, host, labEnv, listen, localApi, operator, passRelaySource, payRegtest, run, standIn, startLab, waitFor} from './provisiond-lab.mjs';
+import {asReal, customer, data, dedicated, expect, firstPort, host, labEnv, listen, localApi, operator, passRelaySource, payRegtest, run, standIn, startLab, waitFor} from './provisiond-lab.mjs';
 import {journey} from './rental-journey.mjs';
 
 let container, passRelay;
 const quiet = {encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe']};
 const docker = (args, input) => execFileSync('docker', args, {...quiet, input});
-const companyServers = async () => (await localApi(standIn, '/inspect')).value.servers;
+// What the company has: each server's address and start data. A dedicated server gets that on its disk, and is
+// there while its installed system runs. Its company answers few requests an hour, so the files are read.
+async function companyServers() {
+  if (!dedicated) return (await localApi(standIn, '/inspect')).value.servers.map(server => ({ip: server.public_net.ipv4.ip, userData: server.user_data}));
+  const servers = [], folder = join(data, 'provider/servers');
+  for (const number of await readdir(folder)) {
+    const files = await readdir(join(folder, number)), boot = files.map(file => /^guest-(\d+)\.log$/.exec(file)?.[1]).find(Boolean);
+    if (!boot || !files.includes('sshd.pid')) continue;
+    servers.push({ip: /^ListenAddress (.+)$/m.exec(await readFile(join(folder, number, `sshd-${boot}.conf`), 'utf8'))[1],
+      userData: await readFile(join(folder, number, 'disk/var/lib/cloud/seed/nocloud/user-data'), 'utf8')});
+  }
+  return servers;
+}
 
 // The first boot: the container reads the start data that the hosting company was given, and nothing else.
 async function boot(userData) {
@@ -101,14 +114,14 @@ macaroon_file = "${at('macaroon')}"
 }
 
 await journey({
-  api: customer, account: 'hetzner', offer: 'small', patience: {payment: 60, company: 60, setup: 420},
+  api: customer, account: dedicated ? 'robot' : 'hetzner', offer: dedicated ? '1' : 'small', patience: {payment: 60, company: dedicated ? 300 : 60, setup: 420},
   start: startLab, pay: payRegtest, asReal, sellPasses: passRelaySource && sellPasses,
   invitation: async () => (await localApi(operator, '/v1/invitations', {}, (await readFile(join(data, 'service/operator-token'), 'utf8')).trim())).value.invitation_code,
   async server(walk) {
-    const ordered = await waitFor(async () => (await companyServers()).at(-1), 'the order did not reach the hosting company');
-    const port = await walk('the first boot from the start data', () => boot(ordered.user_data));
-    await writeFile(reach, `${ordered.public_net.ipv4.ip}:22 127.0.0.1:${port}`);
-    return {target: `${ordered.public_net.ipv4.ip}:22`, address: `127.0.0.1:${port}`};
+    const ordered = await walk('the order at the hosting company, with the start data', () => waitFor(async () => (await companyServers()).at(-1), 'the order did not reach the hosting company', dedicated ? 300 : 45));
+    const port = await walk('the first boot from the start data', () => boot(ordered.userData));
+    await writeFile(reach, `${ordered.ip}:22 127.0.0.1:${port}`);
+    return {target: `${ordered.ip}:22`, address: `127.0.0.1:${port}`};
   },
   deleted: () => waitFor(async () => (await companyServers()).length === 0, 'the hosting company still has the server'),
   stop: () => { container?.stdin.end(); passRelay?.kill(); },

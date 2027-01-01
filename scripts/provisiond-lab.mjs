@@ -11,11 +11,13 @@ import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {reencode} from './lab-invoice.mjs';
 
-const pin = 'ab5c57dc687b8942cd058e2691aa15007fd99254';
+const pin = '85260c471c891cd4cd7d91892349bee850a73e92';
 export const host = '127.0.0.1';
 const work = process.env.RUNDIR;
 const source = process.argv[2];
 export const firstPort = Number(process.argv[3] ?? '25480');
+// The hosting company's stand-in: cloud servers, or with LAB_PROVIDER=robot dedicated ones from an auction.
+export const dedicated = process.env.LAB_PROVIDER === 'robot';
 // Only the journey takes it: with it, the way goes through a relay that sells passes.
 export const passRelaySource = basename(process.argv[1]) === 'check-provisiond-journey.mjs' ? process.argv[4] : undefined;
 const served = resolve(dirname(fileURLToPath(import.meta.url)), '../dist/served');
@@ -33,8 +35,8 @@ export const labEnv = {...process.env, TMPDIR:run, CARGO_TARGET_DIR:join(work, '
   CARGO_PROFILE_DEV_DEBUG:'0', PYTHONDONTWRITEBYTECODE:'1', LEAN_ABORT_ON_PANIC:'1',
   LAB_VENUE_RATE:venueRate};
 export const standIn = `http://${host}:${firstPort + 9}`;
-export const customer = `http://${host}:${firstPort + 10}`;
-export const operator = `http://${host}:${firstPort + 13}`;
+export const customer = `http://${host}:${firstPort + (dedicated ? 11 : 10)}`;
+export const operator = `http://${host}:${firstPort + (dedicated ? 14 : 13)}`;
 export const expect = (condition, message) => { if (!condition) throw Error(message); };
 let lab, labExited;
 const servers = [];
@@ -103,7 +105,7 @@ service.PARAMETERS.update(listing_refresh_seconds=7, listing_age_seconds=120, re
 sys.exit(lab.main())
 `;
   lab = spawn('python3', ['-c', entry, '--dir', data, '--port', String(firstPort),
-    '--provider', 'hetzner', '--lightning-only'],
+    '--provider', dedicated ? 'robot' : 'hetzner', '--lightning-only'],
   {cwd:checkout, env:labEnv, stdio:['ignore','pipe','inherit']});
   labExited = new Promise(resolve => {
     lab.once('exit', (code, signal) => resolve(`provider lab exited (${code ?? signal})`));
