@@ -640,6 +640,10 @@ export const rentalScenarios = {
     world.answers = {restore: () => ({phase: 'recovery_other_balance'})};
     await press('Open balance');
     says('This code belongs to another balance.');
+    q('#m16-reopen-code').value = 'pvd_r_code';
+    world.answers = {restore: () => ({phase: 'no_network'})};
+    await press('Open balance');
+    says('Try again. If this stays, the provider may not accept your connection.');
     world.answers = {restore: () => ({phase: 'recovery_replaced'})};
     await press('Open balance');
     says('Enter your recovery code once more');
@@ -647,7 +651,7 @@ export const rentalScenarios = {
     world.missing = undefined;
     world.answers = {restore: () => ({restored: true})};
     await press('Open balance');
-    check(asks('restore').length === 3 && cards().length === 2, 'the balance is open');
+    check(asks('restore').length === 4 && cards().length === 2, 'the balance is open');
   },
   // After a reload the lost order itself says which size it was for.
   async rentalOrderAgain({open, expect, press, says, world, account, offer, serve}) {
@@ -998,6 +1002,7 @@ export const rentalScenarios = {
     tap('#m2-new');
     await serve();
     says('The provider does not answer');
+    says('the provider may not accept your connection. Write to the provider: help@balance.example');
     world.missing = undefined;
     await press('Try again');
     cards()[0].click();

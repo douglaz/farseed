@@ -542,7 +542,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     if (!got.enrollment_id) {
       note = {[problem]: got.phase === 'invitation_refused'
         ? 'This code is not valid or was already used. Check it, or ask the person who gave it to you for a new one.'
-        : 'The provider did not answer. Try again: your code still works.'};
+        : `The provider did not answer. Try again: your code still works. ${stays()}`};
       return;
     }
     field.value = '';
@@ -565,9 +565,9 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       note = {[problem]: got.phase === 'recovery_rejected'
         ? `This code does not open a balance at ${settings.name}. Check it for missing characters.`
         : got.phase === 'recovery_other_balance' ? `This code belongs to another balance. Enter the code of your balance at ${settings.name}.`
-        : got.phase === 'recovery_unanswered' ? 'The provider’s answer was lost. Enter the same code again.'
+        : got.phase === 'recovery_unanswered' ? `The provider’s answer was lost. Enter the same code again. ${stays()}`
         : got.phase === 'recovery_replaced' ? 'Enter the same code once more. It then opens your balance.'
-        : 'The provider did not answer. Try again.'};
+        : `The provider did not answer. Try again. ${stays()}`};
       if (reopening.includes(got.phase)) {
         if (from === 'rent-server') missing = got;
         else if (!beside && from !== 'home') answer = got;
@@ -615,6 +615,9 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   const firstPayment = () => Number.isSafeInteger(balance?.activation_minimum_sats) ? balance.activation_minimum_sats : undefined;
   const money = () => Number.isSafeInteger(balance?.available_sats) ? balance.available_sats : undefined;
   const kept = (known = money()) => known ? `Your ${sats(known)} sats are in your balance.` : known === 0 ? 'Your balance has no free sats now.' : 'What you paid is in your balance.';
+
+  // A refused address looks like silence here: the browser shows the page no such answer.
+  const stays = () => `If this stays, the provider may not accept your connection. Write to the provider: ${settings.contact}.`;
 
   function invitation(parent, prefix) {
     const label = el(parent, 'label', prefix === 'm16-fold' ? 'Invitation code for another provider ' : 'Invitation code ');
@@ -707,7 +710,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       }
       case 'invoice_expired': return {title: 'This invoice has expired', text: ['If you already paid it, wait and do not pay again: a late payment still goes into your balance.'],
         main: ['Get a new invoice', () => go({another_deposit: true})], more: [['Check again', () => go()]]};
-      case 'invoice_missing': return {title: 'No answer from the provider', text: ['You have no invoice yet, so there is nothing to pay.'],
+      case 'invoice_missing': return {title: 'No answer from the provider', text: ['You have no invoice yet, so there is nothing to pay.', stays()],
         main: ['Ask for an invoice again', () => go({another_deposit: true})]};
       case 'invoice_large': return {title: 'You need a smaller invoice now', text: [`The open invoice is for ${sats(got.deposit.requested_sats)} sats, but less is needed now. If you already paid it, wait: it goes into your balance.`],
         main: ['Get a smaller invoice', () => go({another_deposit: true})], more: [['Check again', () => go()]]};
@@ -769,7 +772,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         return {title: 'The relay does not let us through yet', text: [`${why} ${got.endpoint ? 'Your server is running and paid; only the connection waits.' : 'Nothing is ordered yet.'}`],
           main: full || ended ? ['Renew the relay pass', () => workspace.go('home')] : ['Try again', () => go()], more: full || ended ? [['Try again', () => go()]] : []};
       }
-      case 'silent': return {title: 'The provider does not answer', text: ['Farseed cannot read your balance or your order right now.'], main: ['Try again', again()]};
+      case 'silent': return {title: 'The provider does not answer', text: ['Farseed cannot read your balance or your order right now.', stays()], main: ['Try again', again()]};
       // The steps of an order that goes on have a screen of their own.
       case 'paying': case 'ordered': case 'contact': return undefined;
       default: return {title: 'Farseed does not know this answer', text: [`The provider answered something that this page cannot show. Try again, or write to the provider: ${settings.contact}.`],
