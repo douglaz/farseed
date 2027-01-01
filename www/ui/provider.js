@@ -620,9 +620,10 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   const stays = () => `If this stays, the provider may not accept your connection. Write to the provider: ${settings.contact}.`;
 
   // The first connection has a time limit that starts when the order is sent (src/bundle/timing.toml).
+  const tooLate = () => Boolean(status.contact_until_ms) && status.contact_until_ms <= Date.now();
   const until = () => {
     const at = status.contact_until_ms;
-    return !at ? [] : [at > Date.now() ? `Open it again and unlock your vault before ${clock(at)}. After that Farseed cannot connect to this server any more.`
+    return !at ? [] : [!tooLate() ? `Open it again and unlock your vault before ${clock(at)}. After that Farseed cannot connect to this server any more.`
       : `The time for the first connection ended at ${clock(at)}. Farseed cannot connect to this server any more. Delete it and order again.`];
   };
 
@@ -701,7 +702,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     const again = act => () => ((own && (act ?? retry ?? (workspace.view() === 'rent-server' ? load : undefined))) || go)();
     const other = ['Choose another server', choose];
     const {approval} = status;
-    switch (kind(got, own ? status.phase : '')) {
+    // With the time over, a running server that waits for the relay can only be deleted.
+    switch (got.phase === 'relay_refused' && got.endpoint && tooLate() ? 'identity' : kind(got, own ? status.phase : '')) {
       case 'sold_out': return {title: 'This size has just sold out', text: [`Nothing was bought. ${kept()}`], main: other,
         more: got.phase === 'failed' ? [['Try this size again', reapprove]] : [['Try this size again', () => go({retry_sold_out: true})]]};
       case 'not_on_sale': return {title: approval?.offer.dedicated ? 'This server is not for sale any more' : 'This size is not for sale right now', text: [`Nothing was bought. ${kept()}`], main: other,
@@ -778,7 +780,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         const why = full ? 'Your relay pass has no free place for this server.' : ended ? 'Your relay pass is not active any more.'
           : pass.refused ? 'The relay does not reach this server’s address.' : 'The relay did not answer.';
         return {title: 'The relay does not let us through yet', text: [`${why} ${got.endpoint ? 'Your server is running and paid; only the connection waits.' : 'Nothing is ordered yet.'}`,
-          ...(got.endpoint && status.contact_until_ms ? [status.contact_until_ms > Date.now() ? `This must work before ${clock(status.contact_until_ms)}. After that Farseed cannot connect to this server any more.` : until()[0]] : [])],
+          ...(got.endpoint && status.contact_until_ms ? [`This must work before ${clock(status.contact_until_ms)}. After that Farseed cannot connect to this server any more.`] : [])],
           main: full || ended ? ['Renew the relay pass', () => workspace.go('home')] : ['Try again', () => go()], more: full || ended ? [['Try again', () => go()]] : []};
       }
       case 'silent': return {title: 'The provider does not answer', text: ['Farseed cannot read your balance or your order right now.', stays()], main: ['Try again', again()]};
@@ -1073,7 +1075,9 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       if (late) el(parent, 'p', 'The server does not answer yet. Farseed keeps trying.', 'hint');
       if (dedicated) el(parent, 'p', 'A dedicated server usually takes 20 to 45 minutes, sometimes longer.');
       el(parent, 'p', contact ? 'Keep this page open until the connection is made.'
-        : status.contact_until_ms <= Date.now() ? limit[0] : ['You can close this page.', ...limit].join(' '));
+        : !tooLate() ? ['You can close this page.', ...limit].join(' ')
+        // Whether an order without an answer made a server is not known yet.
+        : status.phase === 'operation' ? limit[0] : 'You can close this page.');
     });
     return title;
   }

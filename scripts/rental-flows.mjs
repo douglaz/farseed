@@ -518,9 +518,28 @@ export const rentalScenarios = {
     await comes({phase: 'relay_refused', pass: {status: 'active', remaining: 0}, endpoint}, {phase: 'first_contact', approval: null, contact_until_ms: at, machines: [{machine: 'server-1', vendor_id: 'v1'}]});
     says('only the connection waits');
     check(seen().includes(time), 'the limit holds after the order too');
-    await comes({phase: 'operation', operation: {id: 'o1', status: 'running'}}, {phase: 'operation', machines: [], approval: {...approval, offer: {...approval.offer, dedicated: undefined}}, contact_until_ms: undefined});
+    await comes({phase: 'relay_refused', pass: {status: 'expired', remaining: 0}, endpoint}, {contact_until_ms: Date.now() - 1000});
+    says('Delete this server');
+    check(!seen().includes('Renew the relay pass'), 'no pass is sold for a server that cannot be reached any more');
+    await comes({phase: 'operation', operation: {id: 'o1', status: 'running'}}, {phase: 'operation', machines: [], approval: {...approval, offer: {...approval.offer, dedicated: undefined}}, contact_until_ms: null});
     says('You can close this page.');
     check(!seen().includes('dedicated'), 'a virtual server is not called dedicated');
+  },
+
+  // An order without an answer, opened again after its time: before the first reply nothing says that a server exists.
+  async rentalLate({open, account, serve, says, check, world, seen, expect}) {
+    account();
+    const shown = [];
+    world.status = {...world.status, phase: 'unknown', contact_until_ms: Date.now() - 1000,
+      approval: {machine: 'server-1', region: 'nbg1', relay: 'wss://relay.example/', max_commitment_sats: 11000, offer: world.offers[1]}};
+    world.advance = () => { shown.push(seen()); return {phase: 'unknown', unknown: true}; };
+    await open();
+    await serve();
+    expect('rent-pay', 'the open order');
+    check(shown.length === 1 && shown[0].includes('You can close this page'), `the progress is shown before the reply: ${shown[0]}`);
+    check(!shown[0].includes('order again'), 'no server is named to delete');
+    says('We do not know yet if your order arrived');
+    check(!seen().includes('order again'), 'nor after it');
   },
 
   // Every answer that stops an order has one plain reason and one way on.

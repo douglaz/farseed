@@ -52,7 +52,7 @@ print(json.dumps({
     'runcmd_runs': Path('/var/log/cloud-init.log').read_text(errors='replace').count("Running command ['/var/lib/cloud/instance/scripts/runcmd']"),
     'cache_exists': Path('/var/lib/cloud/instance/obj.pkl').exists(),
     'seed_attached': 'CIDATA' in subprocess.check_output(['lsblk', '-no', 'LABEL'], text=True).upper(),
-    'installed_seed': (lambda seed: seed.stat().st_size if seed.is_file() else None)(Path('/var/lib/cloud/seed/nocloud/user-data')),
+    'installed_seed': (lambda seed: seed.lstat().st_size if seed.is_file() and not seed.is_symlink() else None)(Path('/var/lib/cloud/seed/nocloud/user-data')),
     'authority': {label: sorted(paths) for label, paths in found.items()},
     'unreadable': unreadable,
 }))

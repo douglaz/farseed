@@ -1643,15 +1643,16 @@ fn provisiond_followup_credited_activation_reads_balance_and_requires_a_new_pres
 
 #[test]
 fn provisiond_offer_marks_only_a_dedicated_server() {
-    let marked = |kind: Value| {
+    let marked = |kind: Value, dedicated: Value| {
         let mut offer = offer();
         offer["kind"] = kind;
+        offer["dedicated"] = dedicated;
         let view = provisiond::offers_view(&json!({"offers":[offer]}), "lab").unwrap();
         view["offers"][0].get("dedicated").cloned()
     };
-    assert_eq!(marked(json!("bare_metal")), Some(json!(true)));
-    assert_eq!(marked(json!("virtual")), None);
-    assert_eq!(marked(Value::Null), None);
+    assert_eq!(marked(json!("bare_metal"), Value::Null), Some(json!(true)));
+    assert_eq!(marked(json!("virtual"), json!(true)), None);
+    assert_eq!(marked(Value::Null, Value::Null), None);
 }
 
 /// From the provider's own answer to the sent order: the mark survives the approval and a reload.
