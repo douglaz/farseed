@@ -359,6 +359,8 @@ async function lastWord(origin, recovery) {
 
 export async function journey(given) {
   world = given;
+  // One replacement at most: the cleanup knows two names.
+  expect(!world.away || [1, 2].includes(world.away.length) && world.away.every(time => time > 0), 'the times away are not one or two numbers of seconds');
   const extensions = world.extensions ?? 2;
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => halt(Error('stopped by hand')));
   // An error that nobody waits for ends the way too, and never the cleanup after it.
@@ -386,7 +388,6 @@ export async function journey(given) {
     await walk(world.sellPasses ? 'the server chosen, and a relay pass bought for it' : 'the server chosen, with a relay of one’s own', () => choose(first));
     await walk('the order and its payment', () => order(first));
     // `away`: how many seconds the person is away after each order, once or twice. The first of two is too long.
-    expect(!world.away || [1, 2].includes(world.away.length) && world.away.every(time => time > 0), 'one or two times away, in seconds: one replacement at most: the cleanup knows two names');
     for (const seconds of world.away?.slice(0, -1) ?? []) {
       await walk(`a return after ${Math.round(seconds / 60)} minutes, too late for the first connection`, async () => {
         await away(first, origin, seconds);
