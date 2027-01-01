@@ -751,7 +751,7 @@ export const rentalScenarios = {
     says('The price changed. Nothing is deleted yet.');
     says('buy the same server again for at most 11,500 sats');
     check(!q('[id^=m16-replace]').checked, 'the new price asks for a new tick');
-    world.offers = [];
+    world.offers = offers.map(offer => ({...offer, size: {...offer.size, cpus_shared: !offer.size.cpus_shared}}));
     q('[id^=m16-replace]').click();
     await press('Delete and order again');
     says('This server is not for sale right now, so Farseed cannot order the same again.');

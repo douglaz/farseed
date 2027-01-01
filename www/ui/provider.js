@@ -52,6 +52,9 @@ const clock = at => {
   return when.toLocaleString([], today ? {hour: '2-digit', minute: '2-digit'} : {dateStyle: 'medium', timeStyle: 'short'});
 };
 const cardKey = (offer, region) => JSON.stringify([offer.id, region]);
+// What an offer says apart from its price, as the worker compares it (`offer_change`, src/store/provisiond/journey.rs).
+const termsOf = ({setup_fee_sats, first_unit_sats, recurring_price: {amount_sats, ...price}, ...offer}) => JSON.stringify({...offer, price, size: offer.size ?? undefined},
+  (_, part) => part && typeof part === 'object' && !Array.isArray(part) ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => a < b ? -1 : 1)) : part);
 
 export function createProvider({post, workspace, relay, showInvoice, weakPassphrase}) {
   const id = name => document.getElementById(name);
@@ -416,8 +419,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   // The same server again, in the place of one that never proved itself. Nothing is deleted before its price is known.
   async function replace(changed) {
     const {bought} = status, {machine, offer, region} = bought, from = workspace.view(), same = bought.relay === relay.url();
-    const words = offer => `${size(offer)} · ${system(offer.image)}`;
-    const find = () => cards.find(card => card.key === cardKey(offer, region) && words(card.offer) === words(offer));
+    const find = () => cards.find(card => card.key === cardKey(offer, region) && termsOf(card.offer) === termsOf(offer));
     await load();
     if (workspace.view() !== from) return;
     const card = find();

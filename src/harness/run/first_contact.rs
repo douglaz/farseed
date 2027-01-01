@@ -6,8 +6,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 const RETRY_MS: i32 = 3_000;
-/// The page waits two minutes for an answer, so a server that is not up yet is left to its next question.
-const ROUND_MS: f64 = 60_000.0;
+/// The page waits two minutes for an answer, so what is not done yet is left to its next question. A
+/// sign-in that began in time may take another minute.
+const ROUND_MS: f64 = 45_000.0;
 
 thread_local! {
     static VISIBLE: Cell<bool> = const { Cell::new(false) };
@@ -89,7 +90,9 @@ async fn run(attempt: &Attempt, stop: &Rc<wait::Stop>) -> Result<Outcome, Refusa
         let step = with_connection_writer(async move |store| {
             let status = current.status(store).await?;
             let pin = match status {
-                ContactStatus::Open if js_sys::Date::now() >= round_ends => {
+                ContactStatus::Open | ContactStatus::Pinned { removed: false, .. }
+                    if js_sys::Date::now() >= round_ends =>
+                {
                     return Ok(ContactStep::Paused);
                 }
                 ContactStatus::Open => None,
