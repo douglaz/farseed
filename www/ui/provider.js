@@ -619,6 +619,13 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   // A refused address looks like silence here: the browser shows the page no such answer.
   const stays = () => `If this stays, the provider may not accept your connection. Write to the provider: ${settings.contact}.`;
 
+  // The first connection has a time limit that starts when the order is sent (src/bundle/timing.toml).
+  const until = () => {
+    const at = status.contact_until_ms;
+    return !at ? [] : [at > Date.now() ? `Open it again and unlock your vault before ${clock(at)}. After that Farseed cannot connect to this server any more.`
+      : `The time for the first connection ended at ${clock(at)}. Farseed cannot connect to this server any more. Delete it and order again.`];
+  };
+
   function invitation(parent, prefix) {
     const label = el(parent, 'label', prefix === 'm16-fold' ? 'Invitation code for another provider ' : 'Invitation code ');
     const field = el(label, 'input');
@@ -714,7 +721,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         main: ['Ask for an invoice again', () => go({another_deposit: true})]};
       case 'invoice_large': return {title: 'You need a smaller invoice now', text: [`The open invoice is for ${sats(got.deposit.requested_sats)} sats, but less is needed now. If you already paid it, wait: it goes into your balance.`],
         main: ['Get a smaller invoice', () => go({another_deposit: true})], more: [['Check again', () => go()]]};
-      case 'unknown': return {title: 'We do not know yet if your order arrived', text: ['Farseed is asking the provider. It will not order a second time by itself. Your payment is in your balance or in this server.'],
+      case 'unknown': return {title: 'We do not know yet if your order arrived', text: ['Farseed is asking the provider. It will not order a second time by itself. Your payment is in your balance or in this server.',
+        ...(status.contact_until_ms > Date.now() ? [`If you close this page: ${until()[0].replace(/^O/, 'o')}`] : [])],
         hint: `Last asked at ${clock(Date.now())}`, more: [['Look at other servers', choose]]};
       case 'order_not_found': return {title: 'The provider shows no order from you', text: [
         `Farseed looked through all your orders and servers there at ${clock(got.observed_at_ms)}. You can order again. Farseed looks once more before it orders, and takes the first order if it is there.`,
@@ -769,7 +777,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         const ended = ['expired', 'revoked', 'none', 'pending'].includes(pass.status);
         const why = full ? 'Your relay pass has no free place for this server.' : ended ? 'Your relay pass is not active any more.'
           : pass.refused ? 'The relay does not reach this server’s address.' : 'The relay did not answer.';
-        return {title: 'The relay does not let us through yet', text: [`${why} ${got.endpoint ? 'Your server is running and paid; only the connection waits.' : 'Nothing is ordered yet.'}`],
+        return {title: 'The relay does not let us through yet', text: [`${why} ${got.endpoint ? 'Your server is running and paid; only the connection waits.' : 'Nothing is ordered yet.'}`,
+          ...(got.endpoint && status.contact_until_ms ? [status.contact_until_ms > Date.now() ? `This must work before ${clock(status.contact_until_ms)}. After that Farseed cannot connect to this server any more.` : until()[0]] : [])],
           main: full || ended ? ['Renew the relay pass', () => workspace.go('home')] : ['Try again', () => go()], more: full || ended ? [['Try again', () => go()]] : []};
       }
       case 'silent': return {title: 'The provider does not answer', text: ['Farseed cannot read your balance or your order right now.', stays()], main: ['Try again', again()]};
@@ -1031,7 +1040,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         showInvoice(box, invoice, Date.parse(deposit.expires_at) / 1000, deposit.requested_sats);
         if (!activating) button(el(box, 'div'), 'Change order', choose);
         el(parent, 'p', activating ? 'When the payment arrives, Farseed shows you the servers and their prices.'
-          : 'When the payment arrives, Farseed orders your server by itself. You can close this page. It goes on when you open it again and unlock your vault.');
+          : 'When the payment arrives, Farseed orders your server by itself. Come back here after you pay and unlock your vault: the first connection to the server has a time limit.');
         if (deposit.requested_sats > status.approval?.max_commitment_sats) el(parent, 'p', 'What your server does not need stays in your balance.');
         el(parent, 'p', 'Money in the balance is never paid out. It pays for servers here.', 'hint');
       });
@@ -1050,8 +1059,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     const late = sort === 'contact' && Boolean(answer.status);
     const asking = sort === 'waiting' && !['operation', 'first_contact', 'unknown'].includes(status.phase);
     if (asking) title = payTitle;
-    const dedicated = status.approval?.offer.dedicated, contact = now === 'Secure connection';
-    paint(parent, ['steps', all, now, late, asking, dedicated], () => {
+    const dedicated = status.approval?.offer.dedicated, contact = now === 'Secure connection', limit = until();
+    paint(parent, ['steps', all, now, late, asking, dedicated, limit], () => {
       if (asking) { el(parent, 'p', 'Asking the provider…', 'step').setAttribute('role', 'status'); return; }
       const list = el(el(parent, 'section', '', 'step'), 'ul', '', 'progress-list');
       for (const text of all) {
@@ -1063,9 +1072,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       }
       if (late) el(parent, 'p', 'The server does not answer yet. Farseed keeps trying.', 'hint');
       if (dedicated) el(parent, 'p', 'A dedicated server usually takes 20 to 45 minutes, sometimes longer.');
-      // The first connection has a time limit that starts with the order (src/bundle/timing.toml).
       el(parent, 'p', contact ? 'Keep this page open until the connection is made.'
-        : `You can close this page. Open it again and unlock your vault within ${dedicated ? '2 hours' : '15 minutes'} of the order. After that Farseed cannot connect to this server any more.`);
+        : status.contact_until_ms <= Date.now() ? limit[0] : ['You can close this page.', ...limit].join(' '));
     });
     return title;
   }

@@ -1654,6 +1654,52 @@ fn provisiond_offer_marks_only_a_dedicated_server() {
     assert_eq!(marked(Value::Null), None);
 }
 
+/// From the provider's own answer to the sent order: the mark survives the approval and a reload.
+#[test]
+fn provisiond_dedicated_order_carries_the_longer_deadline() {
+    for (kind, seconds) in [("virtual", 900), ("bare_metal", 7200)] {
+        let mut raw = offer();
+        raw["kind"] = json!(kind);
+        let list = json!({"offers":[raw]});
+        let mut store = ready();
+        account(&mut store);
+        let mut api = Script::default();
+        api.reply(200, list.clone());
+        balance(&mut api, 0);
+        let shown = provisiond::offers_view(&list, "lab").unwrap()["offers"][0].clone();
+        let plan = Approval {
+            offer: shown,
+            ..approval("machine-a", 800)
+        };
+        let approved = block_on(store.provisiond_approve(&mut api, ORIGIN, plan)).unwrap();
+        assert_eq!(approved["phase"], "approved");
+        assert_eq!(
+            store.provisiond_status(ORIGIN)["contact_until_ms"],
+            Value::Null
+        );
+
+        let mut store = reopen(&store);
+        balance(&mut api, 800);
+        api.reply(200, list);
+        api.operation_status = Some("queued");
+        let before = crate::store::host_certificate::now().unwrap();
+        advance_machine(&mut store, &mut api);
+        let (path, body, _) = api.requests.last().unwrap();
+        assert_eq!(path, "/v1/machines");
+        let body: Value = serde_json::from_str(body.as_ref().unwrap()).unwrap();
+        let boot = body["user_data"].as_str().unwrap();
+        let boot: Value =
+            serde_json::from_str(boot.strip_prefix("#cloud-config\n").unwrap()).unwrap();
+        let deadline: u64 = boot["runcmd"][0][5].as_str().unwrap().parse().unwrap();
+        let after = crate::store::host_certificate::now().unwrap();
+        assert!((before + seconds..=after + seconds).contains(&deadline));
+        assert_eq!(
+            reopen(&store).provisiond_status(ORIGIN)["contact_until_ms"],
+            deadline * 1000
+        );
+    }
+}
+
 #[test]
 fn provisiond_followup_offer_traffic_bounds_are_independent() {
     let forms = [

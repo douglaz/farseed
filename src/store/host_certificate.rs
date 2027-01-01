@@ -231,6 +231,15 @@ impl<S: Storage> Store<S> {
             .find(|intro| intro.binding.identity == binding.identity)
     }
 
+    /// Until when a machine without a pin may still prove itself, in seconds.
+    pub(super) fn certificate_deadline(&self, machine: &str) -> Option<u64> {
+        let binding = self.certificate_binding(machine)?;
+        match self.introduction(&binding)?.state {
+            State::Open { deadline, .. } => Some(deadline),
+            State::Expired | State::Consumed { .. } => None,
+        }
+    }
+
     fn new_introduction_seed(&self, binding: &Binding) -> Option<&Seed> {
         let identity = &binding.identity;
         let allocation = self.allocation.as_ref()?;

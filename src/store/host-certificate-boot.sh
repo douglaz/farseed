@@ -11,7 +11,7 @@ scrub() {
         /run/cloud-init/combined-cloud-config.json
     # An installed server reads its user-data from this file. It stays, empty, so the source is still found.
     seed=/var/lib/cloud/seed/nocloud/user-data
-    [ ! -f "$seed" ] || : > "$seed"
+    [ ! -f "$seed" ] || [ -L "$seed" ] || truncate -s 0 "$seed" || :
 }
 trap scrub 0
 trap 'exit 1' HUP INT TERM

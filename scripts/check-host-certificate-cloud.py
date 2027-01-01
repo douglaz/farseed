@@ -52,6 +52,7 @@ print(json.dumps({
     'runcmd_runs': Path('/var/log/cloud-init.log').read_text(errors='replace').count("Running command ['/var/lib/cloud/instance/scripts/runcmd']"),
     'cache_exists': Path('/var/lib/cloud/instance/obj.pkl').exists(),
     'seed_attached': 'CIDATA' in subprocess.check_output(['lsblk', '-no', 'LABEL'], text=True).upper(),
+    'installed_seed': (lambda seed: seed.stat().st_size if seed.is_file() else None)(Path('/var/lib/cloud/seed/nocloud/user-data')),
     'authority': {label: sorted(paths) for label, paths in found.items()},
     'unreadable': unreadable,
 }))
@@ -189,6 +190,7 @@ def test_guest(image, work, qemu, observe, installed):
                 evidence["certificate_offered"] = False
                 print(f"boot {number}: {json.dumps(evidence, sort_keys=True)}", flush=True)
                 assert evidence["seed_attached"] == seeded
+                assert observe or evidence["installed_seed"] == (0 if installed else None), "the seed file must stay, empty"
                 assert evidence["boot_id"] != previous_boot
                 previous_boot = evidence["boot_id"]
                 if original is None:

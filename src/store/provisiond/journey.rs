@@ -540,7 +540,12 @@ impl<S: Storage> Store<S> {
             view["deposit_sats"] = json!(p.plan.approved_deposit_sats);
             view
         });
+        // The time runs from the first sending of the order, also while its answer is unknown.
+        let contact_until_ms = self
+            .certificate_deadline(&p.plan.approval.machine)
+            .map(|seconds| seconds * 1000);
         json!({"phase":phase,"approval":approval,"machines":self.owned_machines(account),
+            "contact_until_ms":contact_until_ms,
             // The provider ended this order and names no machine: nothing was bought.
             "without_server":(p.failed.is_some() && p.vendor_machine.is_none() && p.late_machine.is_none())
                 .then_some(&p.plan.approval.machine),

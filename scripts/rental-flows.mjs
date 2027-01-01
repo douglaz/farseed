@@ -473,9 +473,9 @@ export const rentalScenarios = {
   },
 
   // A dedicated server says what it is and how long it takes, and each order says when it is too late to come back.
-  async rentalDedicated({open, tap, account, serve, says, check, press, orderSmall, world, later, cards, seen, shot, hide, send, report}) {
+  async rentalDedicated({open, tap, account, serve, says, check, press, orderSmall, world, later, cards, seen, shot, hide, send, report, endpoint}) {
     account();
-    world.offers = world.offers.map(offer => ({...offer, dedicated: true}));
+    world.offers = world.offers.map(offer => ({...offer, dedicated: true, size: {...offer.size, cpus_shared: false}}));
     await open();
     tap('#m2-new');
     await serve();
@@ -485,25 +485,41 @@ export const rentalScenarios = {
     await press('Continue');
     says('a dedicated server, all yours');
     says('20 to 45 minutes');
-    await shot('D1');
+    await shot('K1');
     tap('#m4-back');
     await serve();
     tap('#m4-back');
     await serve();
     await orderSmall();
-    world.advance = () => { world.status = {...world.status, phase: 'operation'}; return {accepted: {id: 'o1', status: 'queued'}}; };
+    says('Come back here after you pay');
+    const at = Date.now() + 7200000, time = new Date(at).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+    world.advance = () => { world.status = {...world.status, phase: 'operation', contact_until_ms: at}; return {accepted: {id: 'o1', status: 'queued'}}; };
     await later();
     says('Your server is on its way');
     says('usually takes 20 to 45 minutes');
-    says('within 2 hours of the order');
-    await shot('D2');
+    says('You can close this page. Open it again');
+    check(seen().includes(time), 'the time is the one of this order');
+    await shot('K2');
     const {approval} = world.status;
-    world.status = {...world.status, approval: {...approval, offer: {...approval.offer, dedicated: undefined}}};
-    hide(true);
-    hide(false);
-    send(report());
-    await serve();
-    says('within 15 minutes of the order');
+    const comes = async (answer, more) => {
+      world.status = {...world.status, ...more};
+      world.advance = answer;
+      hide(true);
+      hide(false);
+      send(report());
+      await serve();
+    };
+    await comes({phase: 'unknown', unknown: true}, {phase: 'unknown'});
+    says('We do not know yet if your order arrived');
+    check(seen().includes(time), 'an order without an answer has the same limit');
+    await comes({phase: 'operation', operation: {id: 'o1', status: 'running'}}, {phase: 'operation', contact_until_ms: Date.now() - 1000});
+    says('The time for the first connection ended');
+    check(!seen().includes('You can close this page'), 'too late is not called fine');
+    await comes({phase: 'relay_refused', pass: {status: 'active', remaining: 0}, endpoint}, {phase: 'first_contact', approval: null, contact_until_ms: at, machines: [{machine: 'server-1', vendor_id: 'v1'}]});
+    says('only the connection waits');
+    check(seen().includes(time), 'the limit holds after the order too');
+    await comes({phase: 'operation', operation: {id: 'o1', status: 'running'}}, {phase: 'operation', machines: [], approval: {...approval, offer: {...approval.offer, dedicated: undefined}}, contact_until_ms: undefined});
+    says('You can close this page.');
     check(!seen().includes('dedicated'), 'a virtual server is not called dedicated');
   },
 

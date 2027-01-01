@@ -430,7 +430,8 @@ pub(crate) fn offers_view(value: &Value, provider: &str) -> Option<Value> {
             "traffic_bound":traffic_bound(&offer["traffic_bound"]),
             "sold_out":offer["sold_out"] == true});
         // Only a dedicated server carries the mark: an approval saved without it stays comparable.
-        if offer["kind"] == "bare_metal" {
+        // An approval passes here a second time, as the view made before.
+        if offer["kind"] == "bare_metal" || offer["dedicated"] == true {
             view["dedicated"] = json!(true);
         }
         if let Some(size) = offer["size"].as_object() {
