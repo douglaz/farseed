@@ -76,11 +76,12 @@ async function pay(phone) {
   const invoice = (await phone.evaluate(link)).slice('lightning:'.length);
   goesOn();
   settling = true;
-  await world.pay(invoice);
+  // An invoice above the limit is refused here, and nobody pays it.
+  try { await world.pay(invoice); } catch (error) { settling = false; throw error; }
   await waitFor(async () => await phone.evaluate(link) !== 'lightning:' + invoice, 'the payment did not arrive', world.patience.payment);
+  settling = false;
   // An invoice that expires leaves the screen too.
   expect(!await phone.wait(/This invoice has expired/, 1), 'the invoice expired, and no payment arrived');
-  settling = false;
 }
 
 // The most that the screen asks to approve, before it is pressed.
@@ -385,7 +386,7 @@ export async function journey(given) {
     await walk(world.sellPasses ? 'the server chosen, and a relay pass bought for it' : 'the server chosen, with a relay of one’s own', () => choose(first));
     await walk('the order and its payment', () => order(first));
     // `away`: how many seconds the person is away after each order, once or twice. The first of two is too long.
-    expect(!world.away || [1, 2].includes(world.away.length), 'one replacement at most: the cleanup knows two names');
+    expect(!world.away || [1, 2].includes(world.away.length) && world.away.every(time => time > 0), 'one or two times away, in seconds: one replacement at most: the cleanup knows two names');
     for (const seconds of world.away?.slice(0, -1) ?? []) {
       await walk(`a return after ${Math.round(seconds / 60)} minutes, too late for the first connection`, async () => {
         await away(first, origin, seconds);
