@@ -2,8 +2,8 @@
 // are the real programs (provisiond-lab.mjs); the hosting company is a stand-in, and the server is a
 // container that boots from the start data the company was given.
 // LAB_PROVIDER=robot rents a dedicated server instead of a cloud one.
-// LAB_AWAY=450,60 closes the page for so many seconds after each order, and has the server replaced after all
-// but the last. Build the page with a shorter placeholder_introduction_seconds for it (src/bundle/timing.toml).
+// LAB_AWAY=450,60 closes the page for so many seconds after each order, and has the server replaced after the
+// first. LAB_AWAY=60 replaces nothing. Build the page with a shorter placeholder_introduction_seconds for it (src/bundle/timing.toml).
 // By hand, at the end of a stage: node scripts/check-provisiond-journey.mjs <provisiond checkout> <first port> [<paid-tcp-relay checkout>]
 // Without the last argument the relay is the person's own. With it, the person buys a pass from the relay
 // program that sells them.
@@ -122,6 +122,7 @@ await journey({
   invitation: async () => (await localApi(operator, '/v1/invitations', {}, (await readFile(join(data, 'service/operator-token'), 'utf8')).trim())).value.invitation_code,
   async server(walk) {
     const ordered = await walk('the order at the hosting company, with the start data', () => waitFor(async () => (await companyServers()).at(-1), 'the order did not reach the hosting company', dedicated ? 300 : 45));
+    expect((await companyServers()).length === 1, 'the hosting company has more than one server');
     const port = await walk('the first boot from the start data', () => boot(ordered.userData));
     await writeFile(reach, `${ordered.ip}:22 127.0.0.1:${port}`);
     return {target: `${ordered.ip}:22`, address: `127.0.0.1:${port}`};

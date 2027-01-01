@@ -340,6 +340,8 @@ async function lastWord(origin, recovery) {
       await quit(phones[0]);
       phone = await newPhone('first');
       const word = await Promise.race([goneOrDeleted(phone, origin, recovery), phone.ended]);
+      // An order goes out only from an open page: no payment that arrives after this line can send one.
+      if (word) await quit(phone);
       if (word) return console.log('\nLAST: ' + word);
     } catch (error) {
       console.error(`The page did not delete the server: ${hide(error.message)}`);
@@ -379,16 +381,17 @@ export async function journey(given) {
     else recovery = await walk('the invitation, the recovery code and the first payment', async () => openBalance(first, await world.invitation()));
     await walk(world.sellPasses ? 'the server chosen, and a relay pass bought for it' : 'the server chosen, with a relay of one’s own', () => choose(first));
     await walk('the order and its payment', () => order(first));
-    // `away`: how many seconds the person is away after each order. Every time but the last is too long.
+    // `away`: how many seconds the person is away after each order, once or twice. The first of two is too long.
+    expect(!world.away || [1, 2].includes(world.away.length), 'one replacement at most: the cleanup knows two names');
     for (const seconds of world.away?.slice(0, -1) ?? []) {
       await walk(`a return after ${Math.round(seconds / 60)} minutes, too late for the first connection`, async () => {
         await away(first, origin, seconds);
-        await need(first, 'Replace this server', world.patience.company);
+        await need(first, /The time for the first connection is over/, world.patience.company);
       });
       await walk('the old server deleted and the same one ordered again, with one approval', () => replaceServer(first));
     }
     server = await world.server?.(walk);
-    if (world.away) await walk(`a return after ${Math.round(world.away.at(-1) / 60)} minutes, in time`, () => away(first, origin, world.away.at(-1)));
+    if (world.away) await walk(`a return after ${Math.round(world.away.at(-1) / 60)} minutes, which opens on the order`, () => away(first, origin, world.away.at(-1)));
     if (!world.sellPasses) await walk('the relay entry of “Secure connection”, with this server’s address', async () => {
       await need(first, '#m13-copy-relay-entry', world.patience.company);
       await letIn(first);
