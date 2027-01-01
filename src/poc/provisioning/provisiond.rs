@@ -450,7 +450,12 @@ pub(crate) fn offers_view(value: &Value, provider: &str) -> Option<Value> {
         }
         out.push(view);
     }
-    Some(json!({"offers":out}))
+    let mut view = json!({"offers":out});
+    // The provider's clock. Older ones do not say it.
+    if let Some(now) = time(&value["now"]) {
+        view["now"] = json!(now);
+    }
+    Some(view)
 }
 
 fn traffic_bound(value: &Value) -> Value {

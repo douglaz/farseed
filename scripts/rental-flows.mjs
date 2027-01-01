@@ -683,6 +683,20 @@ export const rentalScenarios = {
     says('You deleted it.');
     says('Choose a new server');
   },
+  // A wrong clock would end the time for the first connection too early or too late, so nothing is ordered.
+  async rentalClock({open, account, orderSmall, says, press, expect, check, asks, world}) {
+    account();
+    await open();
+    world.answers = {approve: () => ({phase: 'clock_wrong', provider_now: new Date(Date.now() + 3 * 86400000).toISOString()})};
+    await orderSmall();
+    says('The clock of this phone is wrong');
+    says('Nothing was bought.');
+    check(asks('advance').length === 0, 'nothing is paid for');
+    world.answers = {};
+    await press('Try again');
+    expect('rent-pay', 'the payment, with the clock set right');
+    says('11,000 sats');
+  },
   // One press deletes such a server and orders the same one again. It holds while its screen is open, and no longer.
   async rentalReplace({q, open, expect, press, says, check, seen, asks, world, account, endpoint, orderSmall, later, running, serve, send, report, shot, hide}) {
     account();

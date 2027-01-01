@@ -1734,6 +1734,31 @@ fn provisiond_offer_marks_only_a_dedicated_server() {
 }
 
 #[test]
+fn provisiond_order_is_not_approved_with_a_wrong_clock() {
+    for (now, phase) in [
+        (json!("2026-01-01T00:00:00Z"), "clock_wrong"),
+        (json!("2199-01-01T00:00:00Z"), "clock_wrong"),
+        (Value::Null, "approved"),
+    ] {
+        let mut store = ready();
+        account(&mut store);
+        let mut api = Script::default();
+        api.reply(200, json!({"offers":[offer()],"now":now}));
+        if phase == "approved" {
+            balance(&mut api, 0);
+        }
+        let view = block_on(store.provisiond_approve(&mut api, ORIGIN, approval("machine-a", 800)))
+            .unwrap();
+        assert_eq!(view["phase"], phase);
+        assert!(api.requests.iter().all(|request| request.1.is_none()));
+        assert_eq!(
+            store.provisiond_status(ORIGIN)["approval"].is_null(),
+            phase != "approved"
+        );
+    }
+}
+
+#[test]
 fn provisiond_deletion_for_a_later_date_keeps_the_date() {
     let date = "2027-01-31T22:59:59Z";
     for (state, shown) in [

@@ -775,6 +775,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         main: other, copy: true};
       case 'out_of_time': return {title: 'This order ran out of time', text: [`A server ordered now would not be ready in time for the first connection. Nothing was bought. ${kept()}`],
         main: ['Check the order again', reapprove], more: [other]};
+      case 'clock_wrong': return {title: 'The clock of this phone is wrong', text: [`It says ${clock(Date.now())}. At the provider it is ${clock(Date.parse(got.provider_now))}. The first connection to a server has a time limit, so Farseed orders nothing with a wrong clock. Set the date and time to automatic in the phone’s settings. Nothing was bought. ${kept()}`],
+        main: ['Try again', again()], more: [other]};
       case 'late': return {title: 'The server was not ready in time', text: [`The provider ended this order. Nothing was bought. ${kept()}`], main: ['Choose a server', choose]};
       case 'failed': return {title: 'The provider could not create the server', text: [`Nothing was bought. ${kept()}`], main: ['Choose a server', choose]};
       case 'paused': return {title: 'The provider is not selling right now', text: ['Your balance stays as it is. Farseed looks again when you open this page.'],
