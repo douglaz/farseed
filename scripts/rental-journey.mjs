@@ -20,8 +20,9 @@ const wallet = '[href^="lightning:"]', link = `[...document.querySelectorAll('${
 // `ordered`: the order was pressed, so there may be a server that costs money.
 // `direct`: the browser's rule for the provider's public name, when the page reaches it itself and not through the front.
 // `halt`: ends the way from outside, when the script is stopped by hand or a browser ends.
+// `settling`: a payment was sent and has not arrived yet, so an invoice on the screen does not say that there is no order.
 // `stopped`: the way has ended from outside. Its steps may still run beside the cleanup, and approve and pay nothing more.
-let world, direct = '', front, relay, relayUrl, server, halt, stopped = false, ordered = false, step = 'start';
+let world, direct = '', front, relay, relayUrl, server, halt, stopped = false, settling = false, ordered = false, step = 'start';
 const halted = new Promise((_, fail) => { halt = error => { stopped = true; fail(error); }; });
 const goesOn = () => expect(!stopped, 'the way has ended: nothing more is approved or paid');
 halted.catch(() => {});
@@ -74,10 +75,12 @@ async function pay(phone) {
   await need(phone, wallet);
   const invoice = (await phone.evaluate(link)).slice('lightning:'.length);
   goesOn();
+  settling = true;
   await world.pay(invoice);
   await waitFor(async () => await phone.evaluate(link) !== 'lightning:' + invoice, 'the payment did not arrive', world.patience.payment);
   // An invoice that expires leaves the screen too.
   expect(!await phone.wait(/This invoice has expired/, 1), 'the invoice expired, and no payment arrived');
+  settling = false;
 }
 
 // The most that the screen asks to approve, before it is pressed.
@@ -306,7 +309,7 @@ async function goneOrDeleted(phone, origin, recovery) {
     const screen = await phone.screen();
     if (screen === 'rent-pay') {
       // The order goes out after its payment, and only from this page. A payment may just be arriving.
-      if (await staysOn(phone, async () => await phone.wait(wallet, 5) || phone.wait(/This invoice has expired/, 5))) return 'the order was not paid, so there is no server. Do not pay its invoice now.';
+      if (!settling && await staysOn(phone, async () => await phone.wait(wallet, 5) || phone.wait(/This invoice has expired/, 5))) return 'the order was not paid, so there is no server. Do not pay its invoice now.';
       if (await refused(phone)) return noOrder;
       // The first contact goes on by itself here, once the relay lets this phone in. A server that never proved itself is offered for deletion when its time is over.
       let added = Boolean(world.sellPasses);
