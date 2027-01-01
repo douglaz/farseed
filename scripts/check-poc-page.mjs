@@ -589,7 +589,8 @@ onmessage=async event=>{
      const schedule = self.setTimeout.bind(self);
      self.setTimeout = (fn, ms, ...args) => {
       const timer = schedule(fn, ms, ...args);
-      if (Math.abs(ms - (data * 1000 - Date.now())) < 1000) {
+      // The round of 45 seconds ends long before the introduction does (ROUND_MS, src/harness/run/first_contact.rs).
+      if (Math.abs(ms - 45_000) < 1000) {
        self.setTimeout = schedule;
        fireFirstContactDeadline = () => {
         clearTimeout(timer);

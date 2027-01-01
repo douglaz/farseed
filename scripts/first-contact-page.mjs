@@ -110,7 +110,7 @@ export async function firstContactProof(c, boot) {
     await guestReady('certified-ready');
     await hold('first_contact_consumed_append');
     await hold('first_contact_deadline');
-    assert.deepEqual(await perform('arm-deadline', opened.deadline), {armed:true});
+    assert.deepEqual(await perform('arm-deadline'), {armed:true});
     const pending = await start();
     await point('first_contact_consumed_append');
     assert.deepEqual(await perform('fire-deadline'), {fired:true});
@@ -119,12 +119,12 @@ export async function firstContactProof(c, boot) {
     await release('first_contact_deadline');
     await release('first_contact_consumed_append');
     assert.deepEqual(await pending(), pinned());
-    assert.ok(socket.state >= 2, 'deadline closes the first dial before consulting the writer');
+    assert.ok(socket.state >= 2, 'the end of the round closes the first dial before consulting the writer');
     assert.equal(signIns(), 1);
     const removed = await state();
     assert.equal(removed.state, 'removed');
     assert.equal(removed.records, opened.records + 3, 'one endpoint, acceptance and removal');
-    check(true, 'deadline during acceptance releases the first dial and completes with the committed pin');
+    check(true, 'the end of a round during acceptance releases the first dial and completes with the committed pin');
     return;
   }
 
