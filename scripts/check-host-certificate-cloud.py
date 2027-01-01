@@ -79,7 +79,22 @@ def wait_for_key(guest, port, certified=False):
     raise RuntimeError("guest did not offer the requested SSH host key")
 
 
-def test_guest(image, work, qemu, observe):
+def install_seed(disk, work):
+    """Writes the seed into the guest's own disk, as an installer of a dedicated server does."""
+    table = json.loads(run("sfdisk", "-J", str(disk), capture_output=True, text=True).stdout)["partitiontable"]
+    root = max(table["partitions"], key=lambda part: part["size"])
+    folder = "/var/lib/cloud/seed"
+    commands = ["mkdir /var/lib/cloud", f"mkdir {folder}", f"mkdir {folder}/nocloud", f"cd {folder}/nocloud"]
+    for name in ("meta-data", "user-data", "network-config"):
+        commands += [f"write {work / name} {name}", f"set_inode_field {name} mode 0100600",
+                     f"set_inode_field {name} uid 0", f"set_inode_field {name} gid 0"]
+    place = f"{disk}?offset={root['start'] * table.get('sectorsize', 512)}"
+    run("debugfs", "-w", "-f", "-", place, input="\n".join(commands) + "\n", text=True, stdout=subprocess.DEVNULL)
+    placed = run("debugfs", "-R", f"cat {folder}/nocloud/user-data", place, capture_output=True).stdout
+    assert placed == (work / "user-data").read_bytes(), "the seed is not on the guest's disk"
+
+
+def test_guest(image, work, qemu, observe, installed):
     env = dict(os.environ, FARSEED_CERT_CLOUD_SEED=str(work))
 
     def fixture(name):
@@ -98,14 +113,19 @@ def test_guest(image, work, qemu, observe):
                                "addresses": ["192.0.2.15/24"], "accept-ra": False}},
     }))
     seed = work / "seed.img"
-    with seed.open("xb") as data:
-        data.truncate(4 * 1024 * 1024)
-    run("mkfs.vfat", "-n", "CIDATA", str(seed))
-    run("mcopy", "-i", str(seed), str(work / "meta-data"), str(work / "user-data"),
-        str(work / "network-config"), "::/")
-    overlay = work / "guest.qcow2"
-    run(str(qemu.with_name("qemu-img")), "create", "-q", "-f", "qcow2", "-F", "qcow2",
-        "-b", str(image), str(overlay), "8G")
+    overlay = work / ("guest.raw" if installed else "guest.qcow2")
+    qemu_img = str(qemu.with_name("qemu-img"))
+    if installed:
+        run(qemu_img, "convert", "-O", "raw", str(image), str(overlay))
+        install_seed(overlay, work)
+        run(qemu_img, "resize", "-q", "-f", "raw", str(overlay), "8G")
+    else:
+        with seed.open("xb") as data:
+            data.truncate(4 * 1024 * 1024)
+        run("mkfs.vfat", "-n", "CIDATA", str(seed))
+        run("mcopy", "-i", str(seed), str(work / "meta-data"), str(work / "user-data"),
+            str(work / "network-config"), "::/")
+        run(qemu_img, "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", str(image), str(overlay), "8G")
     with socket.socket() as reserve:
         reserve.bind(("127.0.0.1", 0))
         port = reserve.getsockname()[1]
@@ -122,11 +142,11 @@ def test_guest(image, work, qemu, observe):
 
     original = None
     previous_boot = None
-    for number, seeded in enumerate((True, True, False), start=1):
+    for number, seeded in enumerate((False,) * 3 if installed else (True, True, False), start=1):
         args = [str(qemu), "-nodefaults", "-accel", "kvm", "-cpu", "host", "-smp", "2",
                 "-m", "4096", "-nographic", "-monitor", "none", "-no-reboot",
                 "-serial", f"file:{work / f'boot-{number}.serial'}",
-                "-drive", f"file={overlay},if=virtio,format=qcow2",
+                "-drive", f"file={overlay},if=virtio,format={overlay.suffix[1:]}",
                 "-netdev", f"user,id=nic,net=192.0.2.0/24,restrict=on,hostfwd=tcp:127.0.0.1:{port}-:22",
                 "-device", "virtio-net-pci,netdev=nic,addr=0x05,mac=52:54:00:12:34:56"]
         if seeded:
@@ -192,6 +212,8 @@ def test_guest(image, work, qemu, observe):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qemu", type=Path, required=True, help="path to qemu-system-x86_64")
+    parser.add_argument("--installed", action="store_true",
+                        help="the seed is a folder on the guest's own disk, as on a dedicated server")
     parser.add_argument("--observe", action="store_true", help="report baseline hook activity")
     parser.add_argument("images", nargs="+", type=Path, help="verified Ubuntu amd64 qcow2 images")
     args = parser.parse_args()
@@ -199,7 +221,7 @@ def main():
         # Retain the serial logs and disposable disk for diagnosis in the run directory.
         work = Path(tempfile.mkdtemp(prefix=f"{image.stem}-", dir=os.environ["TMPDIR"]))
         print(f"Guest evidence directory {work}", flush=True)
-        test_guest(image.resolve(), work, args.qemu.resolve(), args.observe)
+        test_guest(image.resolve(), work, args.qemu.resolve(), args.observe, args.installed)
 
 
 if __name__ == "__main__":
