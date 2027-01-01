@@ -309,7 +309,7 @@ impl<S: Storage> Store<S> {
 
     /// Compose user-data for a reserved machine. It is returned only after the introduction
     /// append, and must be handed directly to the typed create call, outside request history.
-    /// A dedicated server gets the longer window.
+    /// A dedicated server has its own window.
     pub async fn prepare_host_certificate(
         &mut self,
         machine: &str,

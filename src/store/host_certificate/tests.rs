@@ -174,8 +174,8 @@ fn certificate_introduction_is_public_and_a_deadline_cannot_reopen() {
 }
 
 #[test]
-fn certificate_window_is_longer_for_a_dedicated_server() {
-    for (dedicated, seconds) in [(false, 900), (true, 7200)] {
+fn certificate_window_leaves_time_to_come_back() {
+    for (dedicated, seconds) in [(false, 7200), (true, 7200)] {
         let (_, mut store, _) = fresh();
         let before = now().unwrap();
         block_on(store.prepare_host_certificate(MACHINE, dedicated)).unwrap();

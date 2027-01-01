@@ -1,6 +1,7 @@
 [attest_certificate]
+# The slowest first boot, and the time to come back: only an open, unlocked page connects (CHN-R5a).
 # Replace with the measured slowest first boot plus time to first contact (CHN-6).
-placeholder_introduction_seconds = 900
+placeholder_introduction_seconds = 7200
 # A dedicated server is delivered (20 minutes seen, no stated limit) and installed before its first boot.
 placeholder_dedicated_introduction_seconds = 7200
 # An order is sent again only while its server still has this long to start and prove itself.

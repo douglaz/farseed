@@ -1802,8 +1802,8 @@ fn provisiond_order_not_ready_in_time_bought_nothing() {
 
 /// From the provider's own answer to the sent order: the mark survives the approval and a reload.
 #[test]
-fn provisiond_dedicated_order_carries_the_longer_deadline() {
-    for (kind, seconds) in [("virtual", 900), ("bare_metal", 7200)] {
+fn provisiond_order_carries_its_deadline() {
+    for (kind, seconds) in [("virtual", 7200), ("bare_metal", 7200)] {
         let mut raw = offer();
         raw["kind"] = json!(kind);
         raw["min_ready_seconds"] = json!((kind == "bare_metal").then_some(3600));
