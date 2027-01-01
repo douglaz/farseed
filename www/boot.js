@@ -285,6 +285,8 @@ const restoreMainActions = (retained) => {
     mainHomes.delete(button);
   }
 };
+// A purchase whose server was handed over is over.
+const openPurchase = store => Boolean(store.procurement?.phase && store.procurement.phase !== 'handed_off');
 const machineStepStatus = store => {
   const purchase = store.procurement ?? {};
   return store.readiness?.expired ? 'Published host-key wait expired after three hours. First contact is stopped.'
@@ -330,7 +332,7 @@ const renderSteps = store => {
     // After paying, the machine step already says in plain words what the page waits for.
     const startWait = payReadiness(store.procurement ?? {}) && /^Waiting for /.test(store.error ?? '');
     // Offers that did not load have their own words and button. These texts speak of a purchase, and there is none.
-    const offersOnly = !providerCatalogue && !store.procurement?.phase && /^Provider (request incomplete|work paused|response refused)/.test(store.error ?? '');
+    const offersOnly = !providerCatalogue && !openPurchase(store) && /^Provider (request incomplete|work paused|response refused)/.test(store.error ?? '');
     const actionError = name === 'machine' && (messages.machine === store.error || waitingInvoice || reviewQuote || startWait || offersOnly) ? '' : store.error;
     const errors = [name === (store.page_error_step ?? 'store') ? actionError : '', name === 'task' ? pocKeyRefusal : ''];
     $(`step-${name}-error`).textContent = [...new Set(errors.filter(Boolean))].join(' ');
@@ -5280,7 +5282,7 @@ const renderProvider = (store, enabled) => {
     disarmArchive();
   }
   el('m10-purchase-archive').disabled = !enabled;
-  const offersFailed = !providerCatalogue && !purchase.phase &&
+  const offersFailed = !providerCatalogue && !openPurchase(store) &&
     (defaultsFailed || (store.page_error_step === 'machine' && Boolean(store.error)));
   const offersRetry = el('m10-offers-retry');
   if (offersFailed !== Boolean(offersRetry.firstChild)) {

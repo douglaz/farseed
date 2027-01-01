@@ -1474,15 +1474,14 @@ impl<S: Storage> Store<S> {
         let intent =
             ProvisiondIntent::new(key, origin, &account.scope, mutation, path, body.as_bytes())?;
         if let Some(paused) = self.provisiond_attempts.get(key) {
-            if paused.intent != intent {
-                // After an update the same order can have another text. It was refused, so a new approval may replace it.
-                if mutation == provisiond::Mutation::Create
-                    && paused.accepted.is_none()
-                    && paused.refusal.is_some()
-                    && !paused.earlier_unanswered
-                {
-                    return Ok(json!({"phase":"order_changed"}));
-                }
+            // After an update the same order can have another text. If it was refused, a new approval may replace it.
+            let changed = paused.intent != intent;
+            if changed
+                && (mutation != provisiond::Mutation::Create
+                    || paused.accepted.is_some()
+                    || paused.refusal.is_none()
+                    || paused.earlier_unanswered)
+            {
                 return Err(REFUSED.into());
             }
             if mutation == provisiond::Mutation::Deposit {
@@ -1508,6 +1507,9 @@ impl<S: Storage> Store<S> {
                 if now_ms < receipt.observed_at_ms.saturating_add(delay) {
                     return Ok(json!({"retry_at_ms":receipt.observed_at_ms.saturating_add(delay)}));
                 }
+            }
+            if changed {
+                return Ok(json!({"phase":"order_changed"}));
             }
         }
         let transmission = if mutation == provisiond::Mutation::Deposit {

@@ -549,9 +549,9 @@ export const rentalScenarios = {
     says('We do not know yet if your order arrived');
     check(!seen().includes('order again'), 'nor after it');
     // The first provider does not answer while this order is on the screen: its words do not belong here. Other errors do.
-    for (const [error, shows] of [['Provider request incomplete or browser access unavailable; unlock and Refresh the saved purchase. Uncertain operations are never resent.', false],
-      ['The change could not be saved.', true]]) {
-      send(report({page_error_step: 'machine', error}));
+    const silent = 'Provider request incomplete or browser access unavailable; unlock and Refresh the saved purchase. Uncertain operations are never resent.';
+    for (const [error, shows, more] of [[silent, false], [silent, false, {procurement: {phase: 'handed_off', machine: 'server-0'}}], ['The change could not be saved.', true]]) {
+      send(report({page_error_step: 'machine', error, ...more}));
       await serve();
       expect('rent-pay', 'the order stays');
       check(seen().includes(error) === shows, `“${error}” ${shows ? 'is missing' : 'is shown'}`);

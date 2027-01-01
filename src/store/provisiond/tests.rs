@@ -514,20 +514,6 @@ fn provisiond_sold_out_retries_a_refusal_and_reapproves_an_accepted_failure() {
         "terms_changed"
     );
     assert_eq!(api.requests.len(), count + 1);
-    // An update changed the start data: the refused order is not sent, and a new approval may replace it.
-    let mut updated = reopen(&store);
-    api.reply(200, json!({"offers":[offer()]}));
-    let view = block_on(updated.provisiond_advance(
-        &mut api,
-        &mut UpdatedIntroduction,
-        ORIGIN,
-        true,
-        false,
-        1000,
-    ));
-    assert_eq!(view.unwrap()["phase"], "order_changed");
-    assert_eq!(api.requests.len(), count + 2);
-    approve(&mut updated, &mut api, "machine-a");
     api.reply(200, json!({"offers":[offer()]}));
     api.reply(202, operation(key, "queued"));
     assert_eq!(advance(&mut store, &mut api, true)["accepted"]["id"], OP);
@@ -547,6 +533,54 @@ fn provisiond_sold_out_retries_a_refusal_and_reapproves_an_accepted_failure() {
     api.replies.push_back(None);
     advance(&mut store, &mut api, false);
     assert_ne!(api.requests.last().unwrap().2.as_deref(), Some(key));
+}
+
+/// An update changed the start data. The refused order keeps its wait, is not sent in its new text, and a
+/// new approval sends one with its own key.
+#[test]
+fn provisiond_refused_order_is_approved_again_after_an_update() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    approve(&mut store, &mut api, "machine-a");
+    balance(&mut api, 800);
+    api.reply(200, json!({"offers":[offer()]}));
+    api.reply(429, json!({"error":{"kind":"rate_limited","message":"","retryable":true,"details":{"retry_after_ms":5000}}}));
+    let first = block_on(store.provisiond_advance(
+        &mut api,
+        &mut IntroductionStub,
+        ORIGIN,
+        false,
+        false,
+        1000,
+    ))
+    .unwrap();
+    assert!(
+        first["refused"]["reason"]["rate_limited"].is_object(),
+        "{first}"
+    );
+    let refused = api.requests.last().unwrap().clone();
+    let mut store = reopen(&store);
+    let advance = |store: &mut Store<MemoryStorage>, api: &mut Script, now| {
+        api.reply(200, json!({"offers":[offer()]}));
+        block_on(store.provisiond_advance(api, &mut UpdatedIntroduction, ORIGIN, false, false, now))
+            .unwrap()
+    };
+    let count = api.requests.len();
+    assert!(advance(&mut store, &mut api, 2000)["retry_at_ms"].is_number());
+    let later = 1000 + 3_600_000 + first["refused"]["observed_at_ms"].as_u64().unwrap();
+    assert_eq!(
+        advance(&mut store, &mut api, later)["phase"],
+        "order_changed"
+    );
+    assert_eq!(api.requests.len(), count + 2, "only the offers were read");
+    approve(&mut store, &mut api, "machine-a");
+    balance(&mut api, 800);
+    api.operation_status = Some("queued");
+    assert!(advance(&mut store, &mut api, later)["accepted"].is_object());
+    let sent = api.requests.last().unwrap();
+    assert!(sent.1.as_ref().unwrap().contains("runcmd"));
+    assert_ne!(sent.2, refused.2);
 }
 
 #[test]
