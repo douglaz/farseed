@@ -175,6 +175,7 @@ pub(crate) trait Introduction<S: Storage> {
         &mut self,
         store: &mut Store<S>,
         machine: &str,
+        dedicated: bool,
     ) -> Result<Zeroizing<String>, String>;
 }
 
@@ -184,11 +185,12 @@ impl<S: Storage> Introduction<S> for CertificateIntroduction {
         &mut self,
         store: &mut Store<S>,
         machine: &str,
+        dedicated: bool,
     ) -> Result<Zeroizing<String>, String> {
         if let Ok(replay) = store.resume_host_certificate(machine) {
             return Ok(replay);
         }
-        store.prepare_host_certificate(machine).await
+        store.prepare_host_certificate(machine, dedicated).await
     }
 }
 
@@ -1681,7 +1683,9 @@ impl<S: Storage> Store<S> {
         }
         let key_material = self.poc_identity_public_keys(&a.machine, &plan.identity)?;
         let public_key = key_material["authorized_keys"].as_str().ok_or(REFUSED)?;
-        let boot = intro.boot_data(self, &a.machine).await?;
+        let boot = intro
+            .boot_data(self, &a.machine, a.offer["dedicated"] == true)
+            .await?;
         if boot.len() > 32 * 1024 || boot.contains('\0') {
             return Err(REFUSED.into());
         }

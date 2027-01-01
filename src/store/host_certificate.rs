@@ -6,6 +6,8 @@ use ssh_key::{Certificate, HashAlg, PublicKey, public};
 
 /// Placeholder until the slowest first boot plus time to first contact is measured (CHN-6).
 const PLACEHOLDER_INTRODUCTION_SECONDS: &str = env!("FARSEED_CERTIFICATE_PLACEHOLDER_SECONDS");
+const PLACEHOLDER_DEDICATED_SECONDS: &str =
+    env!("FARSEED_CERTIFICATE_PLACEHOLDER_DEDICATED_SECONDS");
 const AUTHORITY_FILE: &str = "/run/farseed-host-authority";
 const FIRST_BOOT: &str = include_str!("host-certificate-boot.sh");
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -250,9 +252,11 @@ impl<S: Storage> Store<S> {
 
     /// Compose user-data for a reserved machine. It is returned only after the introduction
     /// append, and must be handed directly to the typed create call, outside request history.
+    /// A dedicated server gets the longer window.
     pub async fn prepare_host_certificate(
         &mut self,
         machine: &str,
+        dedicated: bool,
     ) -> Result<Zeroizing<String>, String> {
         self.authority.ordinary()?;
         let binding = self.certificate_binding(machine).ok_or(INELIGIBLE)?;
@@ -266,7 +270,12 @@ impl<S: Storage> Store<S> {
         {
             return Err(INELIGIBLE.into());
         }
-        let window = PLACEHOLDER_INTRODUCTION_SECONDS
+        let window = if dedicated {
+            PLACEHOLDER_DEDICATED_SECONDS
+        } else {
+            PLACEHOLDER_INTRODUCTION_SECONDS
+        };
+        let window = window
             .parse()
             .map_err(|_| "Invalid placeholder certificate introduction window.")?;
         let deadline = now()?

@@ -39,7 +39,7 @@ fn expire(store: &mut Store<MemoryStorage>) -> Zeroizing<String> {
 #[test]
 fn certificate_user_data_is_redacted_as_opaque_text() {
     let (_, mut store, _) = fresh();
-    let data = block_on(store.prepare_host_certificate(MACHINE)).unwrap();
+    let data = block_on(store.prepare_host_certificate(MACHINE, false)).unwrap();
     assert_eq!(
         store.check_output_bytes(data.as_bytes()),
         Err(crate::poc::wait::PROTECTED_UNAVAILABLE.into())
@@ -50,8 +50,8 @@ fn certificate_user_data_is_redacted_as_opaque_text() {
 fn certificate_user_data_repeats_only_while_open() {
     let (storage, mut store, extra) = fresh();
     assert!(store.resume_host_certificate(MACHINE).is_err());
-    let data = block_on(store.prepare_host_certificate(MACHINE)).unwrap();
-    assert!(block_on(store.prepare_host_certificate(MACHINE)).is_err());
+    let data = block_on(store.prepare_host_certificate(MACHINE, false)).unwrap();
+    assert!(block_on(store.prepare_host_certificate(MACHINE, false)).is_err());
     let binding = store.certificate_binding(MACHINE).unwrap();
     block_on(store.create_intent(binding.identity.clone())).unwrap();
     let mut store = reopen(&storage, extra);
@@ -89,7 +89,7 @@ fn write_certificate_cloud_guest_seed() {
 
     let out = std::path::PathBuf::from(std::env::var_os("FARSEED_CERT_CLOUD_SEED").unwrap());
     let (storage, mut store, _) = fresh();
-    let data = block_on(store.prepare_host_certificate(MACHINE)).unwrap();
+    let data = block_on(store.prepare_host_certificate(MACHINE, false)).unwrap();
     let vault = out.join("vault");
     std::fs::create_dir(&vault).unwrap();
     for (name, bytes) in storage.files() {
@@ -130,7 +130,7 @@ fn certificate_introduction_is_public_and_a_deadline_cannot_reopen() {
         serde_json::from_str(data.strip_prefix("#cloud-config\n").unwrap()).unwrap();
     let secret = config["write_files"][0]["content"].as_str().unwrap();
     assert!(store.check_output_bytes(secret.as_bytes()).is_err());
-    assert!(block_on(store.prepare_host_certificate(MACHINE)).is_err());
+    assert!(block_on(store.prepare_host_certificate(MACHINE, false)).is_err());
     let mut store = reopen(&storage, extra);
     assert_eq!(
         block_on(store.host_certificate_open(MACHINE)),
@@ -146,7 +146,22 @@ fn certificate_introduction_is_public_and_a_deadline_cannot_reopen() {
         block_on(store.host_certificate_open(MACHINE)),
         Err(pins::Refused::Introduction(Refusal::Expired))
     );
-    assert!(block_on(store.prepare_host_certificate(MACHINE)).is_err());
+    assert!(block_on(store.prepare_host_certificate(MACHINE, false)).is_err());
+}
+
+#[test]
+fn certificate_window_is_longer_for_a_dedicated_server() {
+    for (dedicated, seconds) in [(false, 900), (true, 7200)] {
+        let (_, mut store, _) = fresh();
+        let before = now().unwrap();
+        block_on(store.prepare_host_certificate(MACHINE, dedicated)).unwrap();
+        let after = now().unwrap();
+        let binding = store.certificate_binding(MACHINE).unwrap();
+        let State::Open { deadline, .. } = store.introduction(&binding).unwrap().state else {
+            panic!("the introduction is not open");
+        };
+        assert!((before + seconds..=after + seconds).contains(&deadline));
+    }
 }
 
 struct Sshd {
@@ -373,7 +388,7 @@ fn certificate_refusals_against_sshd() {
         let data = if variant == "expired" {
             expire(&mut store)
         } else {
-            block_on(store.prepare_host_certificate(MACHINE)).unwrap()
+            block_on(store.prepare_host_certificate(MACHINE, false)).unwrap()
         };
         let sshd = Sshd::boot(&image, &data, variant);
         let (result, (verdict, _, _)) = runtime().block_on(handshake(&mut store, &sshd.address));
@@ -389,7 +404,7 @@ fn certificate_race_restart_and_first_session_against_sshd() {
     let image = std::env::var("FARSEED_CERT_SSHD_IMAGE").unwrap();
     let (storage, mut store, extra) = fresh();
     let client = client_key(&store);
-    let data = block_on(store.prepare_host_certificate(MACHINE)).unwrap();
+    let data = block_on(store.prepare_host_certificate(MACHINE, false)).unwrap();
     let first = Sshd::boot(&image, &data, "good");
     let other = Sshd::boot(&image, &data, "good");
     let runtime = runtime();
@@ -512,10 +527,10 @@ fn first_contact_endpoint_replays_without_admitting_ordinary_access() {
         pin: String::new(),
     };
     assert!(block_on(store.bind_first_contact(&endpoint)).is_err());
-    block_on(store.prepare_host_certificate(MACHINE)).unwrap();
+    block_on(store.prepare_host_certificate(MACHINE, false)).unwrap();
     let contact = block_on(store.bind_first_contact(&endpoint)).unwrap();
     let mut store = reopen(&storage, extra);
-    assert!(block_on(store.prepare_host_certificate(MACHINE)).is_err());
+    assert!(block_on(store.prepare_host_certificate(MACHINE, false)).is_err());
     assert_eq!(
         block_on(store.bind_first_contact(&endpoint)).unwrap(),
         contact

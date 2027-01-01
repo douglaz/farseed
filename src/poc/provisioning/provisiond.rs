@@ -429,6 +429,10 @@ pub(crate) fn offers_view(value: &Value, provider: &str) -> Option<Value> {
             "min_runway_seconds":number(&offer["min_runway_seconds"])?,
             "traffic_bound":traffic_bound(&offer["traffic_bound"]),
             "sold_out":offer["sold_out"] == true});
+        // Only a dedicated server carries the mark: an approval saved without it stays comparable.
+        if offer["kind"] == "bare_metal" {
+            view["dedicated"] = json!(true);
+        }
         if let Some(size) = offer["size"].as_object() {
             view["size"] = json!({
                 "cpus": number(&size["cpus"]), "cpus_shared": size.get("cpus_shared").and_then(Value::as_bool),

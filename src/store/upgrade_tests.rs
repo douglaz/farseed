@@ -243,6 +243,6 @@ fn write_certificate_compatibility_vaults() {
         store.server_list().unwrap()["code"].as_str().unwrap(),
     )
     .unwrap();
-    block_on(store.prepare_host_certificate("fixture")).unwrap();
+    block_on(store.prepare_host_certificate("fixture", false)).unwrap();
     write("introduced", &store);
 }

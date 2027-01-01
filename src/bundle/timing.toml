@@ -1,3 +1,5 @@
 [attest_certificate]
 # Replace with the measured slowest first boot plus time to first contact (CHN-6).
 placeholder_introduction_seconds = 900
+# A dedicated server is delivered (20 minutes seen, no stated limit) and installed before its first boot.
+placeholder_dedicated_introduction_seconds = 7200

@@ -472,6 +472,41 @@ export const rentalScenarios = {
     void seen;
   },
 
+  // A dedicated server says what it is and how long it takes, and each order says when it is too late to come back.
+  async rentalDedicated({open, tap, account, serve, says, check, press, orderSmall, world, later, cards, seen, shot, hide, send, report}) {
+    account();
+    world.offers = world.offers.map(offer => ({...offer, dedicated: true}));
+    await open();
+    tap('#m2-new');
+    await serve();
+    check(cards().every(card => card.innerText.includes('· dedicated')), 'each card names the kind');
+    tap(cards()[0]);
+    await serve();
+    await press('Continue');
+    says('a dedicated server, all yours');
+    says('20 to 45 minutes');
+    await shot('D1');
+    tap('#m4-back');
+    await serve();
+    tap('#m4-back');
+    await serve();
+    await orderSmall();
+    world.advance = () => { world.status = {...world.status, phase: 'operation'}; return {accepted: {id: 'o1', status: 'queued'}}; };
+    await later();
+    says('Your server is on its way');
+    says('usually takes 20 to 45 minutes');
+    says('within 2 hours of the order');
+    await shot('D2');
+    const {approval} = world.status;
+    world.status = {...world.status, approval: {...approval, offer: {...approval.offer, dedicated: undefined}}};
+    hide(true);
+    hide(false);
+    send(report());
+    await serve();
+    says('within 15 minutes of the order');
+    check(!seen().includes('dedicated'), 'a virtual server is not called dedicated');
+  },
+
   // Every answer that stops an order has one plain reason and one way on.
   async rentalTrouble({q, open, expect, check, serve, asks, says, press, world, account, invoice, endpoint, orderSmall, offer, shot, seen, visible, hide, send, report}) {
     account();
@@ -505,6 +540,7 @@ export const rentalScenarios = {
     says('Your 11,000 sats are in your balance.');
     check(window.putOff.length === 0, 'a refusal is not repeated by itself');
     await again('C2', {phase: 'not_on_sale'}, ['This size is not for sale right now'], {phase: 'not_on_sale'});
+    await again('C2b', {phase: 'not_on_sale'}, ['This server is not for sale any more', 'Nothing was bought.'], {phase: 'not_on_sale', approval: {machine: 'server-1', region: 'fsn1', max_commitment_sats: 11000, offer: {...world.offers[0], dedicated: true}}});
     await again('C3', invoice({expired: true, lightning: {invoice: null, cancelled: false}}), ['This invoice has expired', 'do not pay again'], {phase: 'funding'});
     await press('Get a new invoice');
     check(asks('advance').at(-1).another_deposit === true, 'a new invoice only on a press');

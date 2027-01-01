@@ -15,7 +15,7 @@ pub async fn test_first_contact_prepare() -> Result<String, String> {
         entries[0].machine = MACHINE.into();
         store.approve_setup(entries).await?;
         store.allocate(Family::Passes).await?;
-        let data = store.prepare_host_certificate(MACHINE).await?;
+        let data = store.prepare_host_certificate(MACHINE, false).await?;
         let relay_key = store.relay_key().ok_or("missing fixture relay key")?;
         (data, hex::encode(relay_key.public_key()))
     };

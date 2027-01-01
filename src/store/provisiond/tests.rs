@@ -193,6 +193,7 @@ impl Introduction<MemoryStorage> for IntroductionStub {
         &mut self,
         _: &mut Store<MemoryStorage>,
         _: &str,
+        _: bool,
     ) -> Result<Zeroizing<String>, String> {
         Ok(Zeroizing::new("#cloud-config\n{}".into()))
     }
@@ -398,7 +399,7 @@ fn provisiond_purchase_replaces_a_lost_deposit_after_reload_and_keeps_its_late_a
     );
 
     let mut store = reopen(&store);
-    block_on(store.prepare_host_certificate("machine-a")).unwrap();
+    block_on(store.prepare_host_certificate("machine-a", false)).unwrap();
     let target: crate::poc::targets::TargetRecord = serde_json::from_value(endpoint).unwrap();
     let mut sibling = target.clone();
     sibling.host = "192.0.2.9".into();
@@ -822,11 +823,11 @@ fn provisiond_an_unsent_plan_can_be_reapproved_with_the_same_name() {
     account(&mut store);
     let mut api = Script::default();
     approve(&mut store, &mut api, "machine-a");
-    let original = block_on(store.prepare_host_certificate("machine-a")).unwrap();
+    let original = block_on(store.prepare_host_certificate("machine-a", false)).unwrap();
     approve(&mut store, &mut api, "machine-a");
     let mut store = reopen(&store);
     assert!(store.resume_host_certificate("machine-a").is_err());
-    assert!(*block_on(store.prepare_host_certificate("machine-a")).unwrap() != *original);
+    assert!(*block_on(store.prepare_host_certificate("machine-a", false)).unwrap() != *original);
     approve(&mut store, &mut api, "machine-b");
     approve(&mut store, &mut api, "machine-a");
     let names = |store: &Store<MemoryStorage>| {
@@ -1638,6 +1639,19 @@ fn provisiond_followup_credited_activation_reads_balance_and_requires_a_new_pres
             .count(),
         2
     );
+}
+
+#[test]
+fn provisiond_offer_marks_only_a_dedicated_server() {
+    let marked = |kind: Value| {
+        let mut offer = offer();
+        offer["kind"] = kind;
+        let view = provisiond::offers_view(&json!({"offers":[offer]}), "lab").unwrap();
+        view["offers"][0].get("dedicated").cloned()
+    };
+    assert_eq!(marked(json!("bare_metal")), Some(json!(true)));
+    assert_eq!(marked(json!("virtual")), None);
+    assert_eq!(marked(Value::Null), None);
 }
 
 #[test]

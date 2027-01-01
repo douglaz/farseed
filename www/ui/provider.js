@@ -697,7 +697,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     switch (kind(got, own ? status.phase : '')) {
       case 'sold_out': return {title: 'This size has just sold out', text: [`Nothing was bought. ${kept()}`], main: other,
         more: got.phase === 'failed' ? [['Try this size again', reapprove]] : [['Try this size again', () => go({retry_sold_out: true})]]};
-      case 'not_on_sale': return {title: 'This size is not for sale right now', text: [`Nothing was bought. ${kept()}`], main: other,
+      case 'not_on_sale': return {title: approval?.offer.dedicated ? 'This server is not for sale any more' : 'This size is not for sale right now', text: [`Nothing was bought. ${kept()}`], main: other,
         more: [['Look again', status.phase === 'refused' ? reapprove : () => go()]]};
       case 'terms': {
         const card = approval && cards.find(card => card.key === cardKey(approval.offer, approval.region));
@@ -856,7 +856,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         node.dataset.rentalCard = card.key;
         node.setAttribute('aria-pressed', String(card.key === chosen));
         el(node, 'strong', regionName(card.region));
-        el(node, 'span', `${size(card.offer)} · ${system(card.offer.image)}`);
+        el(node, 'span', `${size(card.offer)} · ${system(card.offer.image)}${card.offer.dedicated ? ' · dedicated' : ''}`);
         el(node, 'span', `${sats(card.total)} sats for 30 days`);
         node.addEventListener('click', () => pick(card.key));
       }
@@ -917,9 +917,10 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       const box = el(slots.review, 'section', '', 'step'), list = el(box, 'dl');
       for (const [term, value] of [
         ['Server', `${regionName(card.region)} · ${system(offer.image)}`],
-        ['Specs', `${size(offer, 'memory')}${offer.size?.cpus && offer.size.cpus_shared ? ' (shared CPUs)' : ''}`],
+        ['Specs', `${size(offer, 'memory')}${offer.size?.cpus && offer.size.cpus_shared ? ' (shared CPUs)' : ''}${offer.dedicated ? ' (a dedicated server, all yours)' : ''}`],
         ['Price', `At most ${sats(card.total)} sats for 30 days of server${relay.cost()}`],
       ]) { el(list, 'dt', term); el(list, 'dd', value); }
+      if (offer.dedicated) el(box, 'p', 'This is one real machine. It usually takes 20 to 45 minutes until it is ready, sometimes longer.');
       if (minimum) el(box, 'p', `You pay ${sats(minimum)} sats, the smallest first payment. The rest stays in your balance.`);
       else if (first) el(box, 'p', `The smallest payment that opens your balance is ${sats(first)} sats. This order needs at least that.`);
       else if (known >= card.total) el(box, 'p', `Your balance has ${sats(known)} sats, so there is nothing to pay now.`);
@@ -1049,7 +1050,8 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     const late = sort === 'contact' && Boolean(answer.status);
     const asking = sort === 'waiting' && !['operation', 'first_contact', 'unknown'].includes(status.phase);
     if (asking) title = payTitle;
-    paint(parent, ['steps', all, now, late, asking], () => {
+    const dedicated = status.approval?.offer.dedicated, contact = now === 'Secure connection';
+    paint(parent, ['steps', all, now, late, asking, dedicated], () => {
       if (asking) { el(parent, 'p', 'Asking the provider…', 'step').setAttribute('role', 'status'); return; }
       const list = el(el(parent, 'section', '', 'step'), 'ul', '', 'progress-list');
       for (const text of all) {
@@ -1060,7 +1062,10 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         pill.dataset.tone = at < current ? 'ok' : 'rec';
       }
       if (late) el(parent, 'p', 'The server does not answer yet. Farseed keeps trying.', 'hint');
-      el(parent, 'p', 'You can close this page. It goes on when you open it again and unlock your vault.');
+      if (dedicated) el(parent, 'p', 'A dedicated server usually takes 20 to 45 minutes, sometimes longer.');
+      // The first connection has a time limit that starts with the order (src/bundle/timing.toml).
+      el(parent, 'p', contact ? 'Keep this page open until the connection is made.'
+        : `You can close this page. Open it again and unlock your vault within ${dedicated ? '2 hours' : '15 minutes'} of the order. After that Farseed cannot connect to this server any more.`);
     });
     return title;
   }

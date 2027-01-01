@@ -189,11 +189,22 @@ fn main() {
         .expect("app timing settings")
         .parse()
         .expect("valid app timing settings");
-    let introduction = timing["attest_certificate"]["placeholder_introduction_seconds"]
-        .as_integer()
-        .filter(|seconds| *seconds > 0)
-        .expect("positive placeholder introduction window");
-    println!("cargo::rustc-env=FARSEED_CERTIFICATE_PLACEHOLDER_SECONDS={introduction}");
+    for (setting, variable) in [
+        (
+            "placeholder_introduction_seconds",
+            "FARSEED_CERTIFICATE_PLACEHOLDER_SECONDS",
+        ),
+        (
+            "placeholder_dedicated_introduction_seconds",
+            "FARSEED_CERTIFICATE_PLACEHOLDER_DEDICATED_SECONDS",
+        ),
+    ] {
+        let seconds = timing["attest_certificate"][setting]
+            .as_integer()
+            .filter(|seconds| *seconds > 0)
+            .expect("positive placeholder introduction window");
+        println!("cargo::rustc-env={variable}={seconds}");
+    }
     let (pin, tree) = pinned_tree();
     println!("cargo::rerun-if-changed=spec");
     for module in ["Allocation", "Dispatch", "Pins"] {

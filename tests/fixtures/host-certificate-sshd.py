@@ -39,6 +39,9 @@ subprocess.run(["passwd", "-d", "root"], check=True)
 instance = Path("/var/lib/cloud/instance")
 instance.mkdir(parents=True)
 (instance / "user-data.txt").write_text(data)
+seed = Path("/var/lib/cloud/seed/nocloud/user-data")
+seed.parent.mkdir(parents=True)
+seed.write_text(data)
 for item in config["write_files"]:
     path = Path(item["path"])
     path.write_text(item["content"])
@@ -64,6 +67,7 @@ def certify():
     for command in config["runcmd"]:
         subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     assert not (instance / "user-data.txt").exists()
+    assert seed.read_text() == ""
     assert all(not Path(item["path"]).exists() for item in config["write_files"])
 
 
