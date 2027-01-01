@@ -116,7 +116,9 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     const works = view.error === WORKING, wait = (works || view.phase === 'rate_limited') && !['silent', 'working', undefined].includes(state(seen.get(machine)));
     if (!wait) seen.set(machine, view.error ? {phase: works ? 'working' : 'silent'} : view);
     // While the server stays, nothing is ordered in its place.
-    if (machine === here.machine && !here.job && !['deleting', 'deletion_unknown', 'gone', 'silent', 'working'].includes(state(seen.get(machine)))) here.next = undefined;
+    const ends = view.machine?.state === 'cancellation_scheduled';
+    if (ends && here.next && machine === here.machine) here.note = 'Nothing new is ordered. You can order another server now.';
+    if (machine === here.machine && !here.job && (ends || !['deleting', 'deletion_unknown', 'gone', 'silent', 'working'].includes(state(seen.get(machine))))) here.next = undefined;
     if (machine === here.machine) here.renew = works ? 'working' : wait && here.renew;
     if (view.phase === 'gone') {
       await readStatus();
@@ -337,7 +339,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
   function drawState(parent, view) {
     const word = state(view), {machine: server = {}, extension, deletion} = view, failed = failedOrder(here.machine);
     if (here.note) el(parent, 'p', here.note).setAttribute('role', 'status');
-    if (here.next) el(parent, 'p', 'When this server is deleted, Farseed orders the same one again. Keep this page open until then.').setAttribute('role', 'status');
+    if (here.next) el(parent, 'p', 'When this server is deleted, Farseed orders the same one again. Stay on this screen until then. If you leave it, the server is still deleted, but nothing new is ordered. The money stays in your balance.').setAttribute('role', 'status');
     const box = el(parent, 'section', '', word === 'grace' ? 'step needs-care' : 'step');
     const scene = (title, ...lines) => { el(box, 'h2', title); for (const line of lines) el(box, 'p', line); };
     const giveUp = () => {
@@ -542,19 +544,20 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
       return;
     }
     if (openCommands().length) return drawOpenCommands(box);
-    el(box, 'p', 'The server and everything on it are deleted. Nobody can bring them back.');
+    el(box, 'p', next ? 'This server is deleted. Farseed never connected to it and set nothing up on it.' : 'The server and everything on it are deleted. Nobody can bring them back.');
     el(box, 'p', 'What you paid for and did not use goes back into your balance. It is not paid out.');
     if (next) {
-      el(box, 'p', `Then Farseed orders the same server again: at most ${sats(next.total)} sats for 30 days${next.cost} It is paid from your balance, and you pay only what is missing. Its address and name are new.`);
+      el(box, 'p', `Then Farseed orders the same server again: at most ${sats(next.total)} sats for 30 days${next.cost} The server is paid from your balance. You pay only what is missing. It gets a new name and a new address.`);
       if (next.place) el(box, 'p', 'The new server takes another place of your relay pass.');
+      el(box, 'p', 'Stay on the next screen until the new order is sent. The new server has a time limit for its first connection too: keep Farseed open and unlocked until it is connected.');
     } else el(box, 'p', 'Some servers end only on a later date that the provider sets. Farseed then shows the date, and the server is paid from your balance until then.');
     if (approval.vendor_id) el(box, 'p', `The server’s ID at ${settings().name}: ${approval.vendor_id}`);
     // A restored vault does not see a session that another device still runs.
     if (vault().report.restored) el(box, 'p', 'If another phone is still working on this server, that work is lost too.');
     for (const line of stillTrue()) el(box, 'p', line);
-    const words = `Delete ${machine}${address ? ` at ${address}` : ''} with everything on it`;
+    const words = `Delete ${machine}${address ? ` at ${address}` : ''}`;
     // A tick counts for the price beside it.
-    ticked(box, next ? `m16-replace-${next.total}` : 'm16-delete', next ? `${words}, and buy the same server again for at most ${sats(next.total)} sats, with the same access for Farseed.` : `${words}.`, next ? 'Delete and order again' : 'Delete server', at => remove(at, approval), {name: 'danger'});
+    ticked(box, next ? `m16-replace-${next.total}` : 'm16-delete', next ? `${words}, and order the same server again for at most ${sats(next.total)} sats. Farseed gets the same access to the new one.` : `${words} with everything on it.`, next ? 'Delete and order again' : 'Delete server', at => remove(at, approval), {name: 'danger'});
   }
 
   function draw() {

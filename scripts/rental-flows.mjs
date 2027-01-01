@@ -671,6 +671,7 @@ export const rentalScenarios = {
     };
     await later();
     says('Farseed did not connect to this server');
+    says('This server could not prove that it is the one you ordered');
     await press('Delete this server');
     expect('rented-server', 'its deletion');
     says('Delete server-1 at 192.0.2.10');
@@ -711,13 +712,14 @@ export const rentalScenarios = {
       expect('rented-server', 'its replacement');
       says('Replace server-1?');
       says('orders the same server again: at most 11,000 sats for 30 days');
-      says('buy the same server again for at most 11,000 sats, with the same access for Farseed.');
+      says('order the same server again for at most 11,000 sats. Farseed gets the same access to the new one.');
+      says('Stay on the next screen until the new order is sent.');
       check(asks('delete').length === deleted, 'nothing is deleted before the tick');
       q('[id^=m16-replace]').click();
       await press('Delete and order again');
       deleted++;
       says('The server is being deleted');
-      says('orders the same one again. Keep this page open');
+      says('orders the same one again. Stay on this screen');
       check(asks('approve').length === orders, 'nothing is ordered before the server is gone');
     };
     let deleted = 0, orders = 1;
@@ -725,10 +727,12 @@ export const rentalScenarios = {
     await late({offer: {...bought.offer, dedicated: true}});
     check(!seen().includes('Replace this server'), 'a dedicated server is only deleted');
     await late();
+    says('The time for the first connection is over');
+    check(!seen().includes('could not prove'), 'a late return says nothing against the server');
     await shot('X1');
     world.offers = offers.filter(offer => offer.id !== bought.offer.id);
     await press('Replace this server');
-    says('This server is not for sale right now, so Farseed cannot order the same again.');
+    says('Nothing is deleted yet. The same server is not for sale right now.');
     says('Delete server-1 at 192.0.2.10 with everything on it.');
     check(!seen().includes('order again'), 'no order is promised');
     // Whoever leaves the screen orders nothing by that press.
@@ -749,12 +753,12 @@ export const rentalScenarios = {
     q('[id^=m16-replace]').click();
     await press('Delete and order again');
     says('The price changed. Nothing is deleted yet.');
-    says('buy the same server again for at most 11,500 sats');
+    says('order the same server again for at most 11,500 sats');
     check(!q('[id^=m16-replace]').checked, 'the new price asks for a new tick');
     world.offers = offers.map(offer => ({...offer, size: {...offer.size, cpus_shared: !offer.size.cpus_shared}}));
     q('[id^=m16-replace]').click();
     await press('Delete and order again');
-    says('This server is not for sale right now, so Farseed cannot order the same again.');
+    says('Nothing is deleted yet. The same server is not for sale right now.');
     check(asks('delete').length === deleted, 'nothing is deleted');
     // The provider does not delete it: nothing is ordered, also when the server ends later.
     await late();
@@ -767,6 +771,17 @@ export const rentalScenarios = {
     await press('Delete it again');
     await later();
     check(asks('approve').length === orders, 'nothing is ordered for a server that was not deleted');
+    // An end on a later date is no deletion to wait for.
+    await late();
+    await agree();
+    world.machine = running({phase: 'deletion_accepted', deletion: {phase: 'deletion_accepted'}}, {state: 'cancellation_scheduled', ends_at: new Date(Date.now() + 86400000).toISOString()});
+    await later();
+    says('The server ends later');
+    says('Nothing new is ordered.');
+    check(!seen().includes('orders the same one again'), 'no order is promised for that day');
+    gone();
+    await later();
+    check(asks('approve').length === orders, 'nothing is ordered after a later end');
     workspace.go('home');
     await late();
     await agree();

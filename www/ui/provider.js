@@ -423,7 +423,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     await load();
     if (workspace.view() !== from) return;
     const card = find();
-    if (!card) return rented.giveUp(machine, {note: 'This server is not for sale right now, so Farseed cannot order the same again. Look again later, or delete it and choose another one.'});
+    if (!card) return rented.giveUp(machine, {note: 'Nothing is deleted yet. The same server is not for sale right now. Look again later, or delete this one and choose another. It is paid from your balance until you delete it.'});
     return rented.giveUp(machine, {note: changed, next: {
       total: card.total, cost: same ? relay.cost() : '. It uses the same relay as before.', place: same && relay.paid(),
       // Asked on the press, before anything is deleted.
@@ -798,12 +798,15 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         ...(got.invoice_issued === false ? [] : ['An invoice may still be open. Do not pay it any more.'])], invitation: 'm16-again',
         after: 'Did you pay into it? Then do not open a new one. Use its recovery code.', recovery: 'm16-closed'};
       case 'identity': {
-        const scene = {title: 'Farseed did not connect to this server', copy: true}, contact = `If this stays, write to the provider: ${settings.contact}.`;
+        const scene = {title: 'Farseed did not connect to this server', copy: true}, contact = `write to the provider: ${settings.contact}.`;
+        // Mostly the person came back too late. Only a refused certificate says something about the server.
+        const why = got.status?.refused === 'host-certificate-refused' ? [`This server could not prove that it is the one you ordered, so Farseed did not connect to it. If this stays, ${contact}`]
+          : ['The time for the first connection is over, so Farseed cannot connect to this server any more. Nothing was set up on it.', `If it happens again although you came back in time, ${contact}`];
         // A dedicated server ends on a later date, so the same one is not ordered in its place.
         if (status.bought?.machine !== name() || status.bought.offer.dedicated) return {...scene, main: ['Delete this server', () => rented.giveUp(name())],
-          text: [`It did not prove in time that it is the server you ordered. Delete it and order again. ${contact}`]};
+          text: [why[0], 'It is paid from your balance until it is deleted. Delete it and order again.', ...why.slice(1)]};
         return {...scene, main: ['Replace this server', () => replace()], more: [['Only delete it', () => rented.giveUp(name())]],
-          text: [`It did not prove in time that it is the server you ordered. Farseed can delete it and order the same one again from your balance. ${contact}`]};
+          text: [why[0], 'It is paid from your balance until it is deleted. Farseed can delete it and order the same one again from your balance.', ...why.slice(1)]};
       }
       case 'pinned': return {title: 'Your server is not saved yet', text: ['The connection worked, but this browser has not saved the server. Try again. If this stays, write to the provider.'],
         main: ['Try again', () => go()], copy: true};
