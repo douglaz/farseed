@@ -684,7 +684,7 @@ export const rentalScenarios = {
     says('Choose a new server');
   },
   // A wrong clock would end the time for the first connection too early or too late, so nothing is ordered.
-  async rentalClock({open, account, orderSmall, says, press, expect, check, asks, world}) {
+  async rentalWrongClock({open, account, orderSmall, says, press, expect, check, asks, world}) {
     account();
     await open();
     world.answers = {approve: () => ({phase: 'clock_wrong', provider_now: new Date(Date.now() + 3 * 86400000).toISOString()})};
