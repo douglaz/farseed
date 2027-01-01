@@ -276,7 +276,7 @@ impl<S: Storage> Store<S> {
             None => seconds(PLACEHOLDER_TIME_LEFT_SECONDS)?,
         };
         let now = now()?;
-        Ok(end.is_none_or(|end| end.saturating_sub(now) >= needed))
+        Ok(end.is_none_or(|end| end.checked_sub(now).is_some_and(|left| left >= needed)))
     }
 
     /// The last moment at which a dedicated server may be ready: after it, its first connection

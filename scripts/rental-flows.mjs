@@ -494,7 +494,8 @@ export const rentalScenarios = {
     await serve();
     await orderSmall();
     says('Come back here after you pay');
-    const at = Date.now() + 7200000, time = new Date(at).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+    const at = Date.now() + 7200000, today = new Date(at).toDateString() === new Date().toDateString();
+    const time = new Date(at).toLocaleString([], today ? {hour: '2-digit', minute: '2-digit'} : {dateStyle: 'medium', timeStyle: 'short'});
     world.advance = () => { world.status = {...world.status, phase: 'operation', contact_until_ms: at}; return {accepted: {id: 'o1', status: 'queued'}}; };
     await later();
     says('Your server is on its way');
@@ -521,6 +522,10 @@ export const rentalScenarios = {
     await comes({phase: 'relay_refused', pass: {status: 'active', remaining: 0}, endpoint}, {phase: 'first_contact', approval: null, contact_until_ms: at, machines: [{machine: 'server-1', vendor_id: 'v1'}]});
     says('only the connection waits');
     check(seen().includes(time), 'the limit holds after the order too');
+    await comes({phase: 'relay_refused', pass: {status: 'active', remaining: 0}, endpoint}, {contact_until_ms: Date.now() + 5000});
+    says('only the connection waits');
+    await later();
+    says('Delete it and order again');
     await comes({phase: 'relay_refused', pass: {status: 'expired', remaining: 0}, endpoint}, {contact_until_ms: Date.now() - 1000});
     says('Delete this server');
     check(!seen().includes('Renew the relay pass'), 'no pass is sold for a server that cannot be reached any more');

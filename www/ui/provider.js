@@ -780,6 +780,9 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       case 'relay_refused': {
         const {pass} = got, full = pass.status === 'active' && !(pass.remaining > 0);
         const ended = ['expired', 'revoked', 'none', 'pending'].includes(pass.status);
+        // Nothing else is asked while the pass is full or over, and the way on changes with the limit.
+        clearTimeout(wake);
+        if (got.endpoint && status.contact_until_ms > Date.now()) wake = setTimeout(draw, Math.min(status.contact_until_ms - Date.now() + 200, 0x7fffffff));
         const why = full ? 'Your relay pass has no free place for this server.' : ended ? 'Your relay pass is not active any more.'
           : pass.refused ? 'The relay does not reach this server’s address.' : 'The relay did not answer.';
         return {title: 'The relay does not let us through yet', text: [`${why} ${got.endpoint ? 'Your server is running and paid; only the connection waits.' : 'Nothing is ordered yet.'}`,

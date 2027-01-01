@@ -188,6 +188,16 @@ fn certificate_window_is_longer_for_a_dedicated_server() {
     }
 }
 
+#[test]
+fn certificate_ready_time_that_is_over_leaves_no_time() {
+    // The server would have to be ready 15 minutes before the deadline.
+    for (left, enough) in [(960, true), (899, false)] {
+        let (_, mut store, _) = fresh();
+        open_until(&mut store, MACHINE, now().unwrap() + left);
+        assert_eq!(store.certificate_time_left(MACHINE, Some(0)), Ok(enough));
+    }
+}
+
 struct Sshd {
     id: String,
     address: String,
