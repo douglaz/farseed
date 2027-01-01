@@ -15,10 +15,12 @@ use zeroize::{Zeroize, Zeroizing};
 
 pub const MARKER: &str = "<redacted>";
 /// Whole published strings shorter than this are exempt from the publication boundary rule when
-/// they consist of nothing but a held value's prefix or suffix (B524). No cut leaves a string this
-/// short: the smallest cut segment, one half of a short model-history excerpt of one of three
-/// streams, keeps about 100 bytes ((768 - 64) / 3 per stream, less the omission notice, halved).
+/// they consist of nothing but a held value's prefix or suffix (B524): a status or a protocol word.
+/// A few cuts do leave shorter strings (a file name, a device label), so only the whole string is
+/// exempt, not a piece with text beside it.
 const SHORT_WHOLE: usize = 64;
+/// The longest word of a recovery phrase, and the shortest piece that is looked for.
+const PIECE: usize = 8;
 const CUT_MARKERS: [&[u8]; 2] = ["…".as_bytes(), b"\n[truncated]"];
 
 #[derive(Clone, Copy)]
@@ -552,6 +554,13 @@ pub(crate) fn take_matcher_builds() -> u64 {
     MATCHER_BUILDS.replace(0)
 }
 
+/// A recovery phrase starts and ends with an ordinary word, and fixed texts end or start with the
+/// same words: `incomplete`, `key_material`. One word alone tells next to nothing about a phrase.
+/// `beside`: what the held value has next to the piece. Only a phrase has a space there, a key has not.
+fn is_word(piece: &[u8], beside: u8) -> bool {
+    piece.len() == PIECE && piece.iter().all(u8::is_ascii_lowercase) && beside == b' '
+}
+
 impl Matcher {
     fn new<'a, I: Iterator<Item = &'a [u8]>>(values: impl Fn() -> I) -> Self {
         Self::with_seed(values, None)
@@ -643,12 +652,12 @@ impl Matcher {
                             .zip(remaining)
                             .take_while(|(a, b)| a == b)
                             .count();
-                        // A whole string under SHORT_WHOLE bytes that is only a value's prefix is a
-                        // fixed value (a status, a protocol word), never a cut text: every cut keeps
-                        // hundreds of bytes. Longer strings and partial ends are still checked.
+                        // A whole string under SHORT_WHOLE bytes that is only a value's prefix is taken
+                        // for a fixed value. Longer strings and partial ends are still checked.
                         if (matched == value.len()
                             || (source_end
                                 && matched == remaining.len()
+                                && !is_word(remaining, value[matched])
                                 && (start > 0 || bytes.len() >= SHORT_WHOLE)))
                             && found(start, start + matched)
                         {
@@ -680,6 +689,7 @@ impl Matcher {
                     next = entry.suffix_next;
                     let value = &entry.value;
                     if end < value.len()
+                        && !is_word(&bytes[..end], value[value.len() - end - 1])
                         && (end < bytes.len() || bytes.len() >= SHORT_WHOLE)
                         && value.ends_with(&bytes[..end])
                         && found(0, end)
@@ -870,6 +880,64 @@ mod tests {
             serde_json::to_vec(&results).unwrap(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn one_word_of_a_recovery_phrase_is_left_alone() {
+        let phrase =
+            "complete ability able about above absent absorb abstract absurd abuse access material";
+        let secret = b"Short-held-secret";
+        let key = b"lowercasekeyletters";
+        let seed = SeedKeyCache {
+            seed: String::new(),
+            allocation_seed: String::new(),
+            derivation_version: 0,
+            identities: vec![],
+            keys: vec![],
+            matcher: Matcher::new(std::iter::empty::<&[u8]>),
+        };
+        let held = Held::new(
+            vec![secret, key],
+            Zeroizing::new(phrase.into()),
+            vec![],
+            vec![],
+            SeedKeys::Owned(Box::new(seed)),
+        );
+        let published = |text: &str| {
+            let safe = redact_publication(text.as_bytes(), &held).unwrap();
+            String::from_utf8(safe.bytes).unwrap()
+        };
+        let long = "x".repeat(SHORT_WHOLE);
+        for text in [
+            "complete",
+            "incomplete",
+            "key_complete",
+            "material",
+            "materials",
+        ] {
+            assert_eq!(published(text), text);
+            let text = format!("{long} {text}");
+            assert_eq!(published(&text), text);
+        }
+        // Anything more than the one word is still taken out, also of a short text.
+        for (text, safe) in [
+            ("in complete ", "in <redacted>"),
+            ("in complete abil", "in <redacted>"),
+            (" material x", "<redacted> x"),
+            ("access material x", "<redacted> x"),
+            ("in complete…", "in <redacted>…"),
+            ("a Short-he", "a <redacted>"),
+            ("d-secret b", "<redacted> b"),
+            ("a lowercas", "a <redacted>"),
+            ("yletters b", "<redacted> b"),
+            ("a Short-held-secret b", "a <redacted> b"),
+        ] {
+            assert_eq!(published(text), safe, "{text}");
+        }
+        assert_eq!(
+            published(&format!("{long}{phrase}{long}")),
+            format!("{long}<redacted>{long}")
+        );
     }
 
     #[test]

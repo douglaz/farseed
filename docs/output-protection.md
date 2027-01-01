@@ -1,6 +1,7 @@
 # Exact-copy output protection in the PoC
 
-Output protection checks exact raw copies only. Held credentials receive an exact-byte check:
+Output protection looks for exact raw copies, and in published text also for pieces left at a cut
+(see below). Held credentials receive an exact-byte check:
 seed and derived keys, the local data key, credit account credentials, account and live session
 inference keys, the held application inference key, and provider and deployment relay keys.
 Provider and deployment relay keys are checked as their canonical lowercase hex text. A credential
@@ -25,8 +26,16 @@ journal records, reports or cards, then checks the serialized bytes for exact co
 framing or escaping. Journal custody exemptions cover only credential field contents; public metadata
 and framing are checked. Protocol parsing still reads response JSON and decodes the job record's
 explicitly typed byte fields. Output text is never interpreted as another JSON document, an escaped
-literal, hex, percent escapes or base64. Encoded, partial and transformed copies pass. The final
+literal, hex, percent escapes or base64. Encoded and transformed copies pass. The final
 inference request body retains its exact held-credential check.
+
+Published text is also checked for pieces, because a long text may have been cut inside a secret. A
+piece of 8 bytes or more is taken out where a text ends with the start of a held value or starts with
+the end of one, and where such a start stands before a cut mark (`…`, or `[truncated]` on a new line).
+At the ends of a text, two things stay: a whole text under 64 bytes that is nothing but such a piece, and
+the first or last word of a recovery phrase when it has 8 letters and stands alone, because fixed texts
+contain the same ordinary words. Before a cut mark it is taken out. Pieces elsewhere in a text, or shorter ones, pass.
+Journal records and the final request body are checked for full copies only.
 
 Operator inference keys entered for an own endpoint are also kept in the vault, encrypted, as held
 values only (`twr-tbj`). After a reload the worker no longer has the entered key, while recovery
