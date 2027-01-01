@@ -535,7 +535,7 @@ export const rentalScenarios = {
   },
 
   // An order without an answer, opened again after its time: before the first reply nothing says that a server exists.
-  async rentalLate({open, account, serve, says, check, world, seen, expect}) {
+  async rentalLate({q, open, account, serve, says, check, world, seen, expect, send, report}) {
     account();
     const shown = [];
     world.status = {...world.status, phase: 'unknown', contact_until_ms: Date.now() - 1000,
@@ -548,6 +548,14 @@ export const rentalScenarios = {
     check(!shown[0].includes('order again'), 'no server is named to delete');
     says('We do not know yet if your order arrived');
     check(!seen().includes('order again'), 'nor after it');
+    // The first provider does not answer while this order is on the screen: its words do not belong here. Other errors do.
+    for (const [error, shows] of [['Provider request incomplete or browser access unavailable; unlock and Refresh the saved purchase. Uncertain operations are never resent.', false],
+      ['The change could not be saved.', true]]) {
+      send(report({page_error_step: 'machine', error}));
+      await serve();
+      expect('rent-pay', 'the order stays');
+      check(seen().includes(error) === shows, `“${error}” ${shows ? 'is missing' : 'is shown'}`);
+    }
   },
 
   // Every answer that stops an order has one plain reason and one way on.
@@ -620,6 +628,7 @@ export const rentalScenarios = {
     await again('R2', {phase: 'relay_registration', pass: 'pass-1', endpoint}, ['The relay does not reach this server’s address.', 'running and paid'], contact, {record: {status: 'refused'}, pass: {status: 'active', remaining: 2, expires: at / 1000 + 86400}});
     await again('R3', {phase: 'relay_replacement_open'}, ['Your relay pass is moving'], {phase: 'approved'});
     await again('R4', {phase: 'relay_changed'}, ['Check your order again'], {phase: 'approved'});
+    await again('R5', {phase: 'order_changed'}, ['Check your order again', 'Farseed was updated', 'Nothing is ordered yet.'], {phase: 'refused'});
     check(asks('approve').length === 1 && asks('dispose_order').length === 0, 'no screen approved or gave up an order by itself');
     // Ordering again after a lost order: the person says so, then approves anew.
     await again('C6', {phase: 'order_not_found', order_key: 'k1', observed_at_ms: at}, ['The provider shows no order from you'], {phase: 'order_not_found'});

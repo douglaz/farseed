@@ -202,6 +202,19 @@ impl Introduction<MemoryStorage> for IntroductionStub {
     }
 }
 
+/// The start data of a later version of the app.
+struct UpdatedIntroduction;
+impl Introduction<MemoryStorage> for UpdatedIntroduction {
+    async fn boot_data(
+        &mut self,
+        _: &mut Store<MemoryStorage>,
+        _: &str,
+        _: bool,
+    ) -> Result<Zeroizing<String>, String> {
+        Ok(Zeroizing::new("#cloud-config\n{\"runcmd\":[]}".into()))
+    }
+}
+
 pub(in crate::store) fn offer() -> Value {
     json!({"provider_account":"lab","id":"fixture","name":"Fixture",
         "image":"fixture-system","architecture":"x86_64","regions":["reg"],"currency":null,
@@ -501,6 +514,20 @@ fn provisiond_sold_out_retries_a_refusal_and_reapproves_an_accepted_failure() {
         "terms_changed"
     );
     assert_eq!(api.requests.len(), count + 1);
+    // An update changed the start data: the refused order is not sent, and a new approval may replace it.
+    let mut updated = reopen(&store);
+    api.reply(200, json!({"offers":[offer()]}));
+    let view = block_on(updated.provisiond_advance(
+        &mut api,
+        &mut UpdatedIntroduction,
+        ORIGIN,
+        true,
+        false,
+        1000,
+    ));
+    assert_eq!(view.unwrap()["phase"], "order_changed");
+    assert_eq!(api.requests.len(), count + 2);
+    approve(&mut updated, &mut api, "machine-a");
     api.reply(200, json!({"offers":[offer()]}));
     api.reply(202, operation(key, "queued"));
     assert_eq!(advance(&mut store, &mut api, true)["accepted"]["id"], OP);

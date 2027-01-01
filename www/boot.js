@@ -329,7 +329,9 @@ const renderSteps = store => {
       && store.error === 'Review the current initial Lightning quote and explicitly approve issuance for the first approved billing period.';
     // After paying, the machine step already says in plain words what the page waits for.
     const startWait = payReadiness(store.procurement ?? {}) && /^Waiting for /.test(store.error ?? '');
-    const actionError = name === 'machine' && (messages.machine === store.error || waitingInvoice || reviewQuote || startWait) ? '' : store.error;
+    // Offers that did not load have their own words and button. These texts speak of a purchase, and there is none.
+    const offersOnly = !providerCatalogue && !store.procurement?.phase && /^Provider (request incomplete|work paused|response refused)/.test(store.error ?? '');
+    const actionError = name === 'machine' && (messages.machine === store.error || waitingInvoice || reviewQuote || startWait || offersOnly) ? '' : store.error;
     const errors = [name === (store.page_error_step ?? 'store') ? actionError : '', name === 'task' ? pocKeyRefusal : ''];
     $(`step-${name}-error`).textContent = [...new Set(errors.filter(Boolean))].join(' ');
     $(`step-${name}-fold`).open = foldChoices.get(name) ?? false;

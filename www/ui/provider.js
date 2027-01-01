@@ -264,7 +264,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       return;
     }
     const sort = kind(got);
-    if (['sold_out', 'not_on_sale', 'terms', 'failed', 'failed_named', 'rejected', 'out_of_time', 'late'].includes(sort)) {
+    if (['sold_out', 'not_on_sale', 'terms', 'failed', 'failed_named', 'rejected', 'out_of_time', 'late', 'order_changed'].includes(sort)) {
       balance = await ask('read', {request: {read: 'balance'}});
       if (sort === 'terms') await load();
     }
@@ -774,6 +774,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       case 'pinned': return {title: 'Your server is not saved yet', text: ['The connection worked, but this browser has not saved the server. Try again. If this stays, write to the provider.'],
         main: ['Try again', () => go()], copy: true};
       case 'gone': return {title: 'This server is gone', text: ['The provider deleted it.'], main: ['Choose a new server', choose]};
+      case 'order_changed': return {title: 'Check your order again', text: [`Farseed was updated after you approved this order. Nothing is ordered yet. ${kept()}`], main: ['Check the order', reapprove]};
       case 'relay_changed': return {title: 'Check your order again', text: ['Your relay pass changed after you approved this order. Nothing is ordered yet.'], main: ['Check the order', reapprove]};
       case 'relay_replacement_open': return {title: 'Your relay pass is moving', text: ['You started to replace your relay pass. Finish or cancel that first. Nothing is ordered meanwhile.'],
         main: ['Open the relay pass', () => workspace.go('home')], more: [['Try again', () => go()]]};

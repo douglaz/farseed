@@ -1475,6 +1475,14 @@ impl<S: Storage> Store<S> {
             ProvisiondIntent::new(key, origin, &account.scope, mutation, path, body.as_bytes())?;
         if let Some(paused) = self.provisiond_attempts.get(key) {
             if paused.intent != intent {
+                // After an update the same order can have another text. It was refused, so a new approval may replace it.
+                if mutation == provisiond::Mutation::Create
+                    && paused.accepted.is_none()
+                    && paused.refusal.is_some()
+                    && !paused.earlier_unanswered
+                {
+                    return Ok(json!({"phase":"order_changed"}));
+                }
                 return Err(REFUSED.into());
             }
             if mutation == provisiond::Mutation::Deposit {
