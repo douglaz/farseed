@@ -342,8 +342,9 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
         scene(...busy);
         return;
       case 'deleting':
-        scene('The server is being deleted', 'Farseed does not connect to it any more. What you paid for and did not use goes back into your balance.',
-          ...(Date.parse(server.ends_at) > Date.now() ? [`The provider ends this server on ${day(server.ends_at)}. Until then it is still paid from your balance.`] : []));
+        if (Date.parse(server.ends_at) > Date.now()) {
+          scene('The server ends later', `The provider ends this server on ${day(server.ends_at)}. Until then it is still paid from your balance. Farseed does not connect to it any more.`);
+        } else scene('The server is being deleted', 'Farseed does not connect to it any more. What you paid for and did not use goes back into your balance.');
         return;
       case 'deletion_unknown':
         scene('We do not know yet if your deletion arrived', 'Farseed is asking the provider. It will not delete twice by itself, and it does not connect to the server meanwhile.');
@@ -530,6 +531,7 @@ export function createRented({ask, background, readStatus, recoveryField, unkept
     if (openCommands().length) return drawOpenCommands(box);
     el(box, 'p', 'The server and everything on it are deleted. Nobody can bring them back.');
     el(box, 'p', 'What you paid for and did not use goes back into your balance. It is not paid out.');
+    el(box, 'p', 'Some servers end only on a later date that the provider sets. Farseed then shows the date, and the server is paid from your balance until then.');
     if (approval.vendor_id) el(box, 'p', `The server’s ID at ${settings().name}: ${approval.vendor_id}`);
     // A restored vault does not see a session that another device still runs.
     if (vault().report.restored) el(box, 'p', 'If another phone is still working on this server, that work is lost too.');

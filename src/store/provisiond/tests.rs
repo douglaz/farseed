@@ -1668,6 +1668,63 @@ fn provisiond_offer_marks_only_a_dedicated_server() {
 }
 
 #[test]
+fn provisiond_deletion_for_a_later_date_keeps_the_date() {
+    let date = "2027-01-31T22:59:59Z";
+    for (state, shown) in [
+        ("cancellation_scheduled", Some(json!(date))),
+        ("running", None),
+    ] {
+        let machine = json!({"id":MACHINE,"name":"a","state":state,"public_ips":[],"provider_account":"lab",
+            "region":"reg","committed_sats":0,"effective_cancellation_date":date});
+        let view = provisiond::machine_view(&machine, MACHINE, true).unwrap();
+        assert_eq!(view.get("ends_at").cloned(), shown);
+    }
+}
+
+/// The body with its time and first-boot data is the same when a refused order is sent again.
+#[test]
+fn provisiond_dedicated_order_is_repeated_unchanged() {
+    let mut raw = offer();
+    raw["kind"] = json!("bare_metal");
+    raw["min_ready_seconds"] = json!(3600);
+    let list = json!({"offers":[raw]});
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    api.reply(200, list.clone());
+    balance(&mut api, 0);
+    let plan = Approval {
+        offer: provisiond::offers_view(&list, "lab").unwrap()["offers"][0].clone(),
+        ..approval("machine-a", 800)
+    };
+    block_on(store.provisiond_approve(&mut api, ORIGIN, plan)).unwrap();
+    balance(&mut api, 800);
+    api.reply(200, list.clone());
+    api.reply(400, json!({"error":{"kind":"invalid_request","message":"sold out","retryable":true,"details":{"sold_out":true}}}));
+    assert_eq!(
+        advance_machine(&mut store, &mut api)["refused"]["reason"],
+        "sold_out"
+    );
+    let first = api.requests.last().unwrap().clone();
+    assert!(first.1.as_ref().unwrap().contains("ready_by"));
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let mut store = reopen(&store);
+    api.reply(200, list);
+    api.operation_status = Some("queued");
+    let view = block_on(store.provisiond_advance(
+        &mut api,
+        &mut super::journey::CertificateIntroduction,
+        ORIGIN,
+        true,
+        false,
+        2000,
+    ))
+    .unwrap();
+    assert!(view["accepted"].is_object(), "{view}");
+    assert_eq!(api.requests.last(), Some(&first));
+}
+
+#[test]
 fn provisiond_order_not_ready_in_time_bought_nothing() {
     let mut late = operation(TENANT, "running");
     late["error"] = json!({"kind":"provider","details":{"reason":"not_ready_in_time"}});

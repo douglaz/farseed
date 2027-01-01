@@ -1692,6 +1692,10 @@ impl<S: Storage> Store<S> {
         if let Some(hold) = self.relay_hold(plan, relay) {
             return Ok(hold);
         }
+        // The reads since the first look took time too.
+        if !self.certificate_time_left(&a.machine, ready)? {
+            return Ok(json!({"phase":"out_of_time"}));
+        }
         let key_material = self.poc_identity_public_keys(&a.machine, &plan.identity)?;
         let public_key = key_material["authorized_keys"].as_str().ok_or(REFUSED)?;
         let boot = intro.boot_data(self, &a.machine, dedicated).await?;

@@ -485,7 +485,8 @@ export const rentalScenarios = {
     await press('Continue');
     says('a dedicated server, all yours');
     says('20 to 45 minutes');
-    says('unlock your vault within 2 hours');
+    says('within 2 hours after the order is sent');
+    says('the time until then is paid');
     await shot('K1');
     tap('#m4-back');
     await serve();
@@ -1873,9 +1874,10 @@ export const rentalScenarios = {
     check(JSON.stringify(asks('delete')[0].approval) === JSON.stringify({machine: 'server-1', vendor_id: 'v1', acknowledge_destruction: true, abandon_unfinished: false, modes: ['no_artifact_pin']}), `the approval: ${JSON.stringify(asks('delete')[0].approval)}`);
     says('The server is being deleted');
     await shot('D5-sent');
-    check(!seen().includes('The provider ends this server on'), 'no later end is named');
+    check(!seen().includes('The server ends later'), 'no later end is named');
     world.machine = running({phase: 'deletion_accepted', deletion: {phase: 'deletion_accepted'}}, {state: 'cancellation_scheduled', ends_at: new Date(Date.now() + 5 * 86400000).toISOString()});
     await later();
+    says('The server ends later');
     says('Until then it is still paid from your balance');
     world.machine = running({phase: 'gone'}, {state: 'deleted', end_reason: 'customer'});
     await later();
