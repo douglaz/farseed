@@ -431,7 +431,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       again: () => replace('The price changed. Nothing is deleted yet.'),
       order() {
         chosen = card.key;
-        order = {card, relay: bought.relay, machine: freeName()};
+        order = {card, relay: bought.relay, machine: freeName(), again: true};
         nameTyped = false;
         answer = step = undefined;
         left = mine = true;
@@ -523,8 +523,10 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       note = 'The provider asks for a larger first payment. Check the price again.';
       return workspace.reviewRental();
     }
+    // The hours that the replaced server ran come out of the margin for price changes: nobody pays a few sats for them.
+    const known = money(), most = order.again && known < card.total && known >= card.total - settings.headroom / 2 ? known : card.total;
     const got = await ask('approve', {plan: {offer: card.offer, machine, relay: order.relay, user: LOGIN_USER, region: card.region,
-      runway_seconds: RENTAL_SECONDS, max_commitment_sats: card.total, acknowledge_purchase: true, approve_maintained_access: true}});
+      runway_seconds: RENTAL_SECONDS, max_commitment_sats: most, acknowledge_purchase: true, approve_maintained_access: true}});
     if (got.dropped) return;
     if (got.phase === 'name_already_used') {
       order.refused = [...(order.refused ?? []), machine];
@@ -545,6 +547,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     }
     if (['terms_changed', 'not_on_sale'].includes(got.phase)) {
       const before = order.card;
+      order.again = false;
       await load();
       const now = cards.find(card => card.key === before.key);
       if (!now) {

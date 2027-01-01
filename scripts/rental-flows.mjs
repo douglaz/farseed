@@ -771,11 +771,12 @@ export const rentalScenarios = {
     await late();
     await agree();
     await shot('X3');
+    world.balance = {available_sats: 10925};
     gone();
     await later();
     check(asks('approve').length === ++orders, 'the same server is ordered once');
     const {plan} = asks('approve').at(-1);
-    check(plan.machine === 'server-2' && plan.offer.id === bought.offer.id && plan.region === bought.region && plan.relay === bought.relay && plan.max_commitment_sats === 11000, `the same order: ${JSON.stringify(plan)}`);
+    check(plan.machine === 'server-2' && plan.offer.id === bought.offer.id && plan.region === bought.region && plan.relay === bought.relay && plan.max_commitment_sats === 10925, `the same order: ${JSON.stringify(plan)}`);
     expect('rent-pay', 'the new order');
   },
   // A payment request that was refused stays refused until the person asks for a new one.
