@@ -690,7 +690,8 @@ export const rentalScenarios = {
     world.answers = {approve: () => ({phase: 'clock_wrong', provider_now: new Date(Date.now() + 3 * 86400000).toISOString()})};
     await orderSmall();
     says('The clock of this phone is wrong');
-    says('Nothing was bought.');
+    says('No server was bought.');
+    says('Set the date, time and time zone to automatic');
     check(asks('advance').length === 0, 'nothing is paid for');
     world.answers = {};
     await press('Try again');
@@ -749,6 +750,22 @@ export const rentalScenarios = {
     says('Nothing is deleted yet. The same server is not for sale right now.');
     says('Delete server-1 at 192.0.2.10 with everything on it.');
     check(!seen().includes('order again'), 'no order is promised');
+    // With a wrong clock the new server would not be ordered, so the old one stays. The clock may change on the screen too.
+    const clock = {offers, clock_wrong: new Date(Date.now() + 3 * 86400000).toISOString()};
+    await late();
+    world.missing = clock;
+    await press('Replace this server');
+    says('Nothing is deleted yet. This phone says');
+    check(!seen().includes('order again'), 'no order is promised');
+    world.missing = undefined;
+    await late();
+    await press('Replace this server');
+    world.missing = clock;
+    q('[id^=m16-replace]').click();
+    await press('Delete and order again');
+    says('Nothing is deleted yet. This phone says');
+    check(asks('delete').length === deleted, 'nothing is deleted with a wrong clock');
+    world.missing = undefined;
     // Whoever leaves the screen orders nothing by that press.
     await late();
     await agree();

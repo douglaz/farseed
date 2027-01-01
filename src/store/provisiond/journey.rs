@@ -258,9 +258,6 @@ impl Plan {
     }
 }
 
-/// How far this device's clock may be from the provider's when an order is approved.
-const CLOCK_LIMIT_SECONDS: u64 = 120;
-
 impl<S: Storage> Store<S> {
     pub(crate) async fn provisiond_approve(
         &mut self,
@@ -282,15 +279,8 @@ impl<S: Storage> Store<S> {
                 },
             )
             .await?;
-        // The time for the first connection runs on this device's clock, and the server's on the provider's.
-        if let Some(at) = offers["now"].as_str() {
-            let (there, here) = (
-                crate::poc::provisioning::timestamp(at)?,
-                crate::store::host_certificate::now()?,
-            );
-            if there.abs_diff(here) > CLOCK_LIMIT_SECONDS {
-                return Ok(json!({"phase":"clock_wrong","provider_now":at}));
-            }
+        if let Some(view) = clock_wrong(&offers) {
+            return Ok(view);
         }
         if let Some(view) = offer_change(&approval.offer, &offers) {
             return Ok(view);
@@ -1685,6 +1675,9 @@ impl<S: Storage> Store<S> {
         let offers = self
             .provisiond_read(api, origin, Read::Offers { provider })
             .await?;
+        if let Some(view) = clock_wrong(&offers) {
+            return Ok(view);
+        }
         if let Some(view) = offer_change(&a.offer, &offers) {
             if let Some(phase) = OfferPause::from_view(&view)
                 && p.offer_pause
@@ -1791,6 +1784,11 @@ fn funding_gap(balance: &Value, maximum: u64) -> Option<u64> {
         return Some(maximum.max(minimum));
     }
     Some(maximum.saturating_sub(provisiond::number(&balance["available_sats"])?))
+}
+
+fn clock_wrong(offers: &Value) -> Option<Value> {
+    let at = offers["clock_wrong"].as_str()?;
+    Some(json!({"phase":"clock_wrong","provider_now":at}))
 }
 
 fn offer_change(approved: &Value, offers: &Value) -> Option<Value> {

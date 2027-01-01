@@ -51,6 +51,7 @@ const clock = at => {
   const when = new Date(at), today = when.toDateString() === new Date().toDateString();
   return when.toLocaleString([], today ? {hour: '2-digit', minute: '2-digit'} : {dateStyle: 'medium', timeStyle: 'short'});
 };
+const wrongClock = at => `This phone says ${clock(Date.now())}. At the provider it is ${clock(Date.parse(at))}, in the time zone of this phone. The first connection to a server has a time limit, so Farseed orders nothing with a wrong clock. Set the date, time and time zone to automatic in the phone’s settings.`;
 const cardKey = (offer, region) => JSON.stringify([offer.id, region]);
 // What an offer says apart from its price, as the worker compares it (`offer_change`, src/store/provisiond/journey.rs).
 const termsOf = ({setup_fee_sats, first_unit_sats, recurring_price: {amount_sats, ...price}, ...offer}) => JSON.stringify({...offer, price, size: offer.size ?? undefined},
@@ -67,6 +68,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
   let status = {};
   let cards = [];
   let missing;
+  let clockWrong;
   let listed = false;
   let listedAt = 0;
   // The balance is read once at each visit to the list: which visit, still to do, and the visit it was read for.
@@ -267,7 +269,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
       return;
     }
     const sort = kind(got);
-    if (['sold_out', 'not_on_sale', 'terms', 'failed', 'failed_named', 'rejected', 'out_of_time', 'late', 'order_changed'].includes(sort)) {
+    if (['sold_out', 'not_on_sale', 'terms', 'failed', 'failed_named', 'rejected', 'out_of_time', 'clock_wrong', 'late', 'order_changed'].includes(sort)) {
       balance = await ask('read', {request: {read: 'balance'}});
       if (sort === 'terms') await load();
     }
@@ -374,6 +376,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     }
     cards = found.sort((a, b) => a.total - b.total);
     missing = got.offers ? undefined : got;
+    clockWrong = got.clock_wrong;
     const open = got.offers?.filter(offer => !offer.sold_out);
     empty = !open?.length && got.offers?.length ? 'sold_out' : open?.some(offer => offer.image && offer.min_runway_seconds <= RENTAL_SECONDS) ? 'unpriced' : 'none';
     listed = true;
@@ -422,12 +425,13 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
     const find = () => cards.find(card => card.key === cardKey(offer, region) && termsOf(card.offer) === termsOf(offer));
     await load();
     if (workspace.view() !== from) return;
+    if (clockWrong) return rented.giveUp(machine, {note: `Nothing is deleted yet. ${wrongClock(clockWrong)} Then look at this server again.`});
     const card = find();
     if (!card) return rented.giveUp(machine, {note: 'Nothing is deleted yet. The same server is not for sale right now. Look again later, or delete this one and choose another. It is paid from your balance until you delete it.'});
     return rented.giveUp(machine, {note: changed, next: {
       total: card.total, cost: same ? relay.cost() : '. It uses the same relay as before.', place: same && relay.paid(),
       // Asked on the press, before anything is deleted.
-      async holds() { await load(); return find()?.total <= card.total; },
+      async holds() { await load(); return !clockWrong && find()?.total <= card.total; },
       again: () => replace('The price changed. Nothing is deleted yet.'),
       order() {
         chosen = card.key;
@@ -775,7 +779,7 @@ export function createProvider({post, workspace, relay, showInvoice, weakPassphr
         main: other, copy: true};
       case 'out_of_time': return {title: 'This order ran out of time', text: [`A server ordered now would not be ready in time for the first connection. Nothing was bought. ${kept()}`],
         main: ['Check the order again', reapprove], more: [other]};
-      case 'clock_wrong': return {title: 'The clock of this phone is wrong', text: [`It says ${clock(Date.now())}. At the provider it is ${clock(Date.parse(got.provider_now))}. The first connection to a server has a time limit, so Farseed orders nothing with a wrong clock. Set the date and time to automatic in the phone’s settings. Nothing was bought. ${kept()}`],
+      case 'clock_wrong': return {title: 'The clock of this phone is wrong', text: [`No server was bought. ${kept()}`, `${wrongClock(got.provider_now)} Then try again.`],
         main: ['Try again', again()], more: [other]};
       case 'late': return {title: 'The server was not ready in time', text: [`The provider ended this order. Nothing was bought. ${kept()}`], main: ['Choose a server', choose]};
       case 'failed': return {title: 'The provider could not create the server', text: [`Nothing was bought. ${kept()}`], main: ['Choose a server', choose]};

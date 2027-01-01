@@ -1759,6 +1759,36 @@ fn provisiond_order_is_not_approved_with_a_wrong_clock() {
 }
 
 #[test]
+fn provisiond_order_waits_while_the_clock_is_wrong() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    api.reply(200, json!({"offers":[offer()]}));
+    balance(&mut api, 800);
+    block_on(store.provisiond_approve(&mut api, ORIGIN, approval("machine-a", 800))).unwrap();
+    for (now, sent) in [("2026-01-01T00:00:00Z", false), ("", true)] {
+        balance(&mut api, 800);
+        let now = if sent { Value::Null } else { json!(now) };
+        api.reply(200, json!({"offers":[offer()],"now":now}));
+        api.operation_status = Some("queued");
+        let view = block_on(store.provisiond_advance(
+            &mut api,
+            &mut IntroductionStub,
+            ORIGIN,
+            true,
+            false,
+            1000,
+        ))
+        .unwrap();
+        assert_eq!(view["phase"] == "clock_wrong", !sent, "{view}");
+        assert_eq!(api.requests.iter().any(|r| r.1.is_some()), sent);
+    }
+    // A time that cannot be read is not taken for a provider without one.
+    let list = json!({"offers":[offer()],"now":"2027-01-01 18:00"});
+    assert!(provisiond::offers_view(&list, "lab").is_none());
+}
+
+#[test]
 fn provisiond_deletion_for_a_later_date_keeps_the_date() {
     let date = "2027-01-31T22:59:59Z";
     for (state, shown) in [

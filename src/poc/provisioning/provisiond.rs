@@ -391,6 +391,9 @@ pub(crate) fn balance_view(value: &Value) -> Option<Value> {
     Some(json!({"available_sats": available, "balance_sats": balance, "committed_sats": committed}))
 }
 
+/// How far this device's clock may be from the provider's when a server is ordered.
+const CLOCK_LIMIT_SECONDS: u64 = 120;
+
 pub(crate) fn offers_view(value: &Value, provider: &str) -> Option<Value> {
     let offers = value["offers"].as_array()?;
     if offers.len() > 128 {
@@ -451,9 +454,14 @@ pub(crate) fn offers_view(value: &Value, provider: &str) -> Option<Value> {
         out.push(view);
     }
     let mut view = json!({"offers":out});
-    // The provider's clock. Older ones do not say it.
-    if let Some(now) = time(&value["now"]) {
-        view["now"] = json!(now);
+    // The provider's clock, which older ones do not say. The time for the first connection runs on this
+    // device's clock and the server's on the provider's, so nothing is ordered when they are far apart.
+    if let Some(at) = optional(&value["now"], time)? {
+        let there = super::timestamp(at).ok()?;
+        let here = crate::store::host_certificate::now().ok()?;
+        if there.abs_diff(here) > CLOCK_LIMIT_SECONDS {
+            view["clock_wrong"] = json!(at);
+        }
     }
     Some(view)
 }
