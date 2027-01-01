@@ -33,9 +33,10 @@ Published text is also checked for pieces, because a long text may have been cut
 piece of 8 bytes or more is taken out where a text ends with the start of a held value or starts with
 the end of one, and where such a start stands before a cut mark (`…`, or `[truncated]` on a new line).
 At the ends of a text, two things stay: a whole text under 64 bytes that is nothing but such a piece, and
-the first or last word of a recovery phrase when it has 8 letters and stands alone, because fixed texts
-contain the same ordinary words. Before a cut mark it is taken out. Pieces elsewhere in a text, or shorter ones, pass.
-Journal records and the final request body are checked for full copies only.
+the 8 letters of a recovery phrase's first or last word when nothing more of the phrase is there, because
+fixed texts contain the same letters, also inside a longer word such as `incomplete`. Before a cut mark
+they are taken out. Pieces elsewhere in a text, or shorter ones, pass. Journal records and the final
+request body are checked for full copies only.
 
 Operator inference keys entered for an own endpoint are also kept in the vault, encrypted, as held
 values only (`twr-tbj`). After a reload the worker no longer has the entered key, while recovery
